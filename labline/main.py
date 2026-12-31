@@ -1,4 +1,4 @@
-"""The phone server: the TwiML route and the Conversation Relay WebSocket.
+"""The server: the web pages, the TwiML route and the Conversation Relay WebSocket.
 
     python -m labline.main
 
@@ -10,7 +10,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
@@ -38,6 +38,7 @@ from labline.session import GREETING, SORRY, Reply, Session, take_turn
 from labline.signature import matching_variant, signed_by_twilio
 from labline.speech import UNIT_NAMES
 from labline.store import Store
+from labline.web import add_web_routes
 
 log = logging.getLogger("labline")
 
@@ -50,8 +51,18 @@ OUT_OF_TIME = "That's all the time for this call."
 SILENCE_SECONDS = 15.0  # before asking, and again before hanging up
 WARNING_SECONDS = 5 * 60.0
 LIMIT_SECONDS = 6 * 60.0
+KEEP = timedelta(days=30)
 
 HINTS = [*QUANTITIES, *dict.fromkeys(names[1] for names in UNIT_NAMES.values()), "sample"]
+
+async def _delete_old_daily(store: Store) -> None:
+    while True:
+        await asyncio.sleep(86_400)
+        try:
+            store.delete_old(datetime.now(UTC) - KEEP)
+        except Exception as error:  # try again tomorrow
+            log.error("Could not delete old runs (%s)", type(error).__name__)
+
 
 Clock = Callable[[], float]
 Speaking = Callable[[str], float]
@@ -231,7 +242,12 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.store = Store(settings.database_path)  # in the event loop's thread
+        app.state.store.delete_old(datetime.now(UTC) - KEEP)
+        daily = asyncio.create_task(_delete_old_daily(app.state.store))
         yield
+        daily.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await daily
         app.state.store.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -291,6 +307,7 @@ def create_app(
             while (await websocket.receive())["type"] != "websocket.disconnect":
                 pass
 
+    add_web_routes(app, settings, clock)
     return app
 
 
@@ -304,9 +321,9 @@ def main() -> None:
         raise SystemExit(str(error)) from None
     generate = gemini.gemini_generate(settings.gemini_api_key, settings.gemini_model)
     app = create_app(settings, gemini.GeminiInterpreter(generate))
-    # Only this computer can connect; the tunnel forwards Twilio to it.
+    # By default only this computer can connect, and the tunnel forwards to it. A host sets HOST.
     # No access log: a webhook set to GET would put the caller's number in the address.
-    uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
+    uvicorn.run(app, host=settings.host, port=settings.port, access_log=False)
 
 
 if __name__ == "__main__":

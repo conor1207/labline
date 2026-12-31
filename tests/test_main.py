@@ -508,3 +508,13 @@ def test_link_over_the_phone(server: Server, caplog: pytest.LogCaptureFixture) -
     assert len(store.linked_runs("browser")) == 2
     database = "\n".join(sqlite3.connect(server.db).iterdump())
     assert "7700900123" not in database + caplog.text and code not in caplog.text
+
+
+def test_old_runs_are_deleted_at_start(tmp_path: Path) -> None:
+    store = Store(str(tmp_path / "test.db"))
+    store.start_run()
+    with store._db:
+        store._db.execute("UPDATE runs SET started_at = '2000-01-01T00:00:00.000+00:00'")
+    server = Server(tmp_path / "test.db")
+    with server.client:
+        assert server.rows("SELECT id FROM runs") == []
