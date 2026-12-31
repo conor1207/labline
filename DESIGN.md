@@ -81,7 +81,7 @@ This makes the system testable, and it is the main technical point to show judge
 
 ## Not in this version
 
-- User accounts, teams, or links to real lab systems
+- User accounts with passwords, teams, or links to real lab systems
 - Outbound calls or text messages
 - Languages other than English
 - Automatic unit conversion
@@ -255,11 +255,26 @@ These ranges are demo defaults. Keep them in one table that is easy to edit. Any
 
 **notes:** `id`, `run_id`, `text`, `created_at`
 
-Do not store phone numbers or audio. Delete runs after 30 days.
+Do not store phone numbers or audio. To recognise a linked phone, store only a keyed hash of its number (see Phone linking). Delete runs, and phone links not used, after 30 days.
+
+## Phone linking
+
+Hands-free use must not end with writing down a run code. A caller links their phone once, before the gloves go on.
+
+1. The web page shows a short link code, and remembers this browser.
+2. On the next call, the caller types that code on the keypad or says it.
+3. From then on, calls from that phone appear on that page by themselves, with nothing to write down.
+
+- A caller who has not linked, or who hides their number, still gets a run code at the end. A judge can try Lab Line without linking anything.
+- Store a keyed hash (HMAC-SHA256 with a secret from the settings) of the number, never the number itself. Never log either.
+- Our code reads the link code, never the language model. A code works once, expires quickly, and guesses are limited.
+- The caller can be told how to unlink, and unlinking removes the hash.
+- Caller ID can be faked, so linking only decides where new readings appear. A phone call never reads out another call's log.
 
 ## Web page
 
-- Home page: what Lab Line is, the phone number, and a box for the run code.
+- Home page: what Lab Line is, the phone number, a box for the run code, and linking a phone.
+- A linked browser shows that phone's runs without a run code.
 - Log page: time, sample, quantity, value, unit and flag; notes below; removed readings struck through.
 - "What I heard" shows the original transcript beside each value.
 - CSV download. Prefix text cells starting with `=`, `+`, `-` or `@` so spreadsheets do not run them as formulas. Leave numeric values unchanged.
@@ -290,7 +305,7 @@ Checked against Twilio's documentation on 31 December 2026. Check again before c
 
 ## Settings
 
-`GEMINI_API_KEY`, `GEMINI_MODEL`, `TWILIO_AUTH_TOKEN`, `PUBLIC_HOST`, `DATABASE_PATH`, `MAX_CONCURRENT_CALLS`, `MAX_CALLS_PER_DAY`
+`GEMINI_API_KEY`, `GEMINI_MODEL`, `TWILIO_AUTH_TOKEN`, `PUBLIC_HOST`, `DATABASE_PATH`, `MAX_CONCURRENT_CALLS`, `MAX_CALLS_PER_DAY`, `PHONE_HASH_KEY`
 
 ## Tests
 
@@ -319,7 +334,7 @@ Also keep `tests/phrases.jsonl`: at least 40 spoken phrases with the expected st
 | 2 | 5 Jan | Gemini interpreter and phrase tests | The simulator understands natural sentences; accuracy target met |
 | 3 | 8 Jan | Twilio connection, signature check, first real call | One reading is logged by phone |
 | 4 | 11 Jan | Interruptions, keypad, timeouts, limits | All tests above pass; an awkward caller cannot save a wrong value |
-| 5 | 14 Jan | Web page, CSV, hosting | A call works with the laptop closed, and data survives a restart |
+| 5 | 14 Jan | Web page, CSV, phone linking, hosting | A call works with the laptop closed, data survives a restart, and a linked phone's readings appear with no code |
 | 6 | 18 Jan | Five strangers phone in | Their three worst problems are fixed |
 | 7 | 21 Jan | README, architecture diagram, video, submission | Submitted on Devpost |
 
@@ -339,6 +354,8 @@ Choose the host in milestone 5, after checking current prices. It must support W
 - [ ] Public YouTube video under three minutes, showing a real call
 - [ ] Working phone number, free of charge to judges beyond their normal call cost
 - [ ] No changes to the repository or video after the deadline
+
+**Video note:** show the hands-free case: gloves on, phone on speaker, readings appearing on the laptop.
 
 **Video outline:** the problem, shown by a real person wearing gloves in a lab (15 s), a normal reading (30 s), fifteen heard as fifty and caught (40 s), the live log (25 s), how the model is kept away from the saved data (40 s), close (10 s).
 
