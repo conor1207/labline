@@ -809,3 +809,10 @@ def test_close_now(store: Store, session: Session) -> None:
     assert saved(store, session) == ["A mass 15 g"]
     assert session.ended and store.ended_at(session.run_id) is not None
     assert session.close_now("x") == Reply("", end=True)
+
+
+def test_keypad_is_not_offered_when_key_2_would_do_nothing(session: Session) -> None:
+    say(session, "x", log(fields("15", "A", "mass", None)))
+    say(session, "mumble", None)
+    assert OFFER not in say(session, "mumble", None).text
+    assert press(session, "2").text == ""

@@ -125,6 +125,10 @@ class Call:
                     return
         except (WebSocketDisconnect, RuntimeError) as error:  # the socket closed under us
             log.info("Call closed while replying (%s)", type(error).__name__)
+        except Exception as error:  # better to hang up than to leave the caller in silence
+            log.error("Call failed (%s)", type(error).__name__)
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                await self._websocket.send_text(end_message())
 
     async def _next_reply(self) -> Reply | None:
         """What to say next: the answer to a message, or something a timer calls for."""

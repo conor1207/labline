@@ -1,10 +1,11 @@
 """The state of one call, and what to say next. No network code.
 
-A reading is saved in exactly one place, Session._save, and only take_turn
-reaches it, after our own code has recognised a yes in the caller's words.
+A reading is saved in exactly one place, Session._save. It is reached only when our own
+code recognises a yes in the caller's words, or key 1 while a reading is being confirmed.
 """
 
 import asyncio
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,8 @@ from labline.interpreter import (
     normalise,
 )
 from labline.store import EntryMethod, NewReading, Store
+
+log = logging.getLogger("labline")
 
 GREETING = (
     'Lab Line, an AI logging assistant. Tell me a reading, like "sample A, temperature, '
@@ -187,7 +190,10 @@ class Session:
         """Saved readings stay. Pending ones are discarded."""
         self._pending = []
         self.state = State.ENDED
-        self._store.end_run(self.run_id)
+        try:
+            self._store.end_run(self.run_id)
+        except sqlite3.Error as error:  # the goodbye matters more than the end time
+            log.error("Could not end the run (%s)", type(error).__name__)
 
     def require_reread(self) -> None:
         """The next yes repeats the read-back, because it may not be answering it."""
@@ -422,14 +428,19 @@ class Session:
                     return Reply("")
                 self._disputed = True
                 return Reply("Say which one is wrong, and its new value.")
-            draft = self._pending[0]
-            if self.state is State.CONFIRMING or (
-                draft.sample and draft.quantity and draft.value is None
-            ):  # fmt: skip
+            if self._can_type():
                 self.state = State.KEYPAD
                 self._typed = ""
                 return Reply(TYPE_IT)
         return Reply("")
+
+    def _can_type(self) -> bool:
+        """Whether key 2 would open the keypad: one reading, ready or missing its value."""
+        if len(self._pending) != 1:
+            return False
+        draft = self._pending[0]
+        missing_value = bool(draft.sample and draft.quantity and draft.value is None)
+        return self.state is State.CONFIRMING or missing_value
 
     def _type(self, digit: str) -> Reply:
         if digit != "#":
@@ -458,7 +469,7 @@ class Session:
         self._reread = True
 
     def _offer(self) -> str:
-        offer = self._failures >= 2 and len(self._pending) == 1
+        offer = self._failures >= 2 and self._can_type()
         return f" {OFFER_KEYPAD}" if offer else ""
 
     def _sorry(self) -> Reply:

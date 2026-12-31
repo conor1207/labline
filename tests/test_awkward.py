@@ -2,7 +2,8 @@
 
 The stand-in works out for itself which words were actually played, without using the
 server's own idea of what was heard. Every saved reading must have been played in full,
-with its warning, and then confirmed with a yes or key 1.
+with its warning, and then confirmed with a yes or key 1. The timers for silence and call
+length don't fire here; test_main.py covers them.
 """
 
 import asyncio
@@ -48,7 +49,7 @@ class Words:
             case ["fix", value]:
                 return Correct(intent="correct", value=value)
             case ["finish" | "undo" | "repeat" | "confirm" | "unclear" as intent]:
-                return Simple(intent=intent)  # type: ignore[arg-type]
+                return Simple(intent=intent)
         raise InterpreterError("garble")
 
 
@@ -175,6 +176,14 @@ async def one_call(store: Checked, chance: random.Random) -> None:
     for _ in range(chance.randint(3, 14)):
         if twilio.ended:
             break
+        if chance.random() < 0.15:  # a noise cuts us off, and nothing is said
+            clock.now += chance.choice([0.05, 0.5, 1.5])
+            noise: dict[str, object] = {
+                "type": "interrupt",
+                "utteranceUntilInterrupt": twilio.stop_speaking(),
+            }
+            twilio.send(**noise)
+            await settle(twilio)
         # Sometimes answer long after, sometimes over the top of what is being said.
         clock.now += chance.choice([0.05, 0.5, 1.5, 3.0, 5.0, 8.0, 12.0])
         said = utterance(chance)
@@ -189,7 +198,10 @@ async def one_call(store: Checked, chance: random.Random) -> None:
                 else {"type": "prompt", "voicePrompt": part, "last": True}
             ]
             if speaking and chance.random() < 0.8:  # an interrupt can be late or missing
-                interrupt = {"type": "interrupt", "utteranceUntilInterrupt": heard}
+                interrupt: dict[str, object] = {
+                    "type": "interrupt",
+                    "utteranceUntilInterrupt": heard,
+                }
                 events.insert(chance.choice([0, 0, 1]), interrupt)
             for event in events:
                 twilio.send(**event)

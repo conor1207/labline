@@ -444,3 +444,47 @@ def test_daily_limit(tmp_path: Path) -> None:
         with db:
             db.execute("UPDATE runs SET started_at = '2000-01-01T00:00:00.000+00:00'")
         assert "<ConversationRelay" in signed_twiml(server)
+
+
+def break_store(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    def fail(*_: object) -> None:
+        raise sqlite3.OperationalError("secret detail")
+
+    monkeypatch.setattr(f"labline.store.Store.{name}", fail)
+
+
+def test_a_broken_database_ends_the_call(
+    server: Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        break_store(monkeypatch, "readings")  # the goodbye can't be written
+        server.clock.now += 400
+        assert ws.receive_json() == {"type": "end"}
+    assert "OperationalError" in caplog.text and "secret" not in caplog.text
+
+
+def test_goodbye_survives_a_failed_end_time(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    break_store(monkeypatch, "end_run")
+    with server.call() as ws:
+        server.say(ws, "done")
+        assert "Your run code is" in server.heard(ws)
+        assert ws.receive_json() == {"type": "end"}
+
+
+def test_interrupt_from_an_earlier_reply_does_not_count(tmp_path: Path) -> None:
+    server = Server(tmp_path / "test.db", speaking_seconds)
+    with server.client, server.call() as ws:
+        server.say(ws, "slow fifteen", after=20)
+        ws.send_json(
+            {"type": "interrupt", "utteranceUntilInterrupt": "Fifteen, one five, grams."}
+        )
+        time.sleep(0.05)
+        server.clock.now += 1  # the read-back starts after that interrupt arrived
+        server.heard(ws)
+        server.say(ws, "yes", after=30)
+        assert server.heard(ws).startswith("Fifteen")
+        assert server.rows() == []
