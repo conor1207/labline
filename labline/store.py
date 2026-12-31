@@ -4,7 +4,7 @@ import secrets
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -16,6 +16,18 @@ CREATE TABLE IF NOT EXISTS runs (
     code TEXT NOT NULL UNIQUE,
     started_at TEXT NOT NULL,
     ended_at TEXT
+);
+-- One row per linking. Unlinking blanks the hash; the browser keeps its history.
+CREATE TABLE IF NOT EXISTS links (
+    id INTEGER PRIMARY KEY,
+    phone_hash TEXT UNIQUE,
+    browser_hash TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS link_codes (
+    code TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS readings (
     id INTEGER PRIMARY KEY,
@@ -40,6 +52,19 @@ CREATE TABLE IF NOT EXISTS notes (
 """
 
 
+CODE_LIFETIME = timedelta(minutes=10)
+# No 1 or 2: typing a link code must never mean "yes" or "type the value".
+LINK_DIGITS = "03456789"
+
+
+@dataclass(frozen=True)
+class Run:
+    id: int
+    code: str
+    started_at: str
+    ended_at: str | None
+
+
 @dataclass(frozen=True)
 class NewReading:
     sample: str
@@ -58,8 +83,12 @@ class SavedReading(NewReading):
     removed_at: str | None
 
 
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
+    return _stamp(datetime.now(UTC))
 
 
 def _saved(row: sqlite3.Row) -> SavedReading:
@@ -83,6 +112,12 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(runs)")}
+        if "link_id" not in columns:  # a database from before phone linking
+            self._db.execute(
+                "ALTER TABLE runs ADD COLUMN link_id INTEGER REFERENCES links(id) "
+                "ON DELETE SET NULL"
+            )
 
     def close(self) -> None:
         self._db.close()
@@ -102,8 +137,9 @@ class Store:
                 return int(row["id"]), code
 
     def runs_since(self, moment: datetime) -> int:
-        since = moment.astimezone(UTC).isoformat(timespec="milliseconds")
-        row = self._db.execute("SELECT COUNT(*) FROM runs WHERE started_at >= ?", (since,))
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM runs WHERE started_at >= ?", (_stamp(moment),)
+        )
         return int(row.fetchone()[0])
 
     def end_run(self, run_id: int) -> None:
@@ -170,3 +206,101 @@ class Store:
     def notes(self, run_id: int) -> list[str]:
         rows = self._db.execute("SELECT text FROM notes WHERE run_id = ? ORDER BY id", (run_id,))
         return [row["text"] for row in rows]
+
+    # --- finding runs ---
+
+    def run_by_code(self, code: str) -> Run | None:
+        row = self._db.execute(
+            "SELECT id, code, started_at, ended_at FROM runs WHERE code = ?", (code,)
+        ).fetchone()
+        return None if row is None else Run(**dict(row))
+
+    def linked_runs(self, browser_hash: str) -> list[Run]:
+        """The runs this browser may see, newest first."""
+        rows = self._db.execute(
+            "SELECT runs.id, code, started_at, ended_at FROM runs "
+            "JOIN links ON links.id = runs.link_id WHERE browser_hash = ? ORDER BY runs.id DESC",
+            (browser_hash,),
+        )
+        return [Run(**dict(row)) for row in rows]
+
+    # --- phone linking ---
+
+    def new_link_code(self, browser_hash: str, now: datetime | None = None) -> str:
+        now = now or datetime.now(UTC)
+        while True:
+            code = "".join(secrets.choice(LINK_DIGITS) for _ in range(6))
+            with self._db:
+                self._db.execute(
+                    "DELETE FROM link_codes WHERE browser_hash = ? OR expires_at <= ?",
+                    (browser_hash, _now()),
+                )
+                added = self._db.execute(
+                    "INSERT OR IGNORE INTO link_codes VALUES (?, ?, ?)",
+                    (code, browser_hash, _stamp(now + CODE_LIFETIME)),
+                )
+            if added.rowcount:
+                return code
+
+    def pending_code(self, browser_hash: str) -> str | None:
+        row = self._db.execute(
+            "SELECT code FROM link_codes WHERE browser_hash = ? AND expires_at > ?",
+            (browser_hash, _now()),
+        ).fetchone()
+        return None if row is None else str(row["code"])
+
+    def link(self, code: str, phone_hash: str) -> bool:
+        """Links the phone to the browser that was shown this code. A code works once."""
+        with self._db:
+            row = self._db.execute(
+                "DELETE FROM link_codes WHERE code = ? AND expires_at > ? RETURNING browser_hash",
+                (code, _now()),
+            ).fetchone()
+            if row is None:
+                return False
+            self._blank("phone_hash", phone_hash)
+            self._db.execute(
+                "INSERT INTO links (phone_hash, browser_hash, last_used_at) VALUES (?, ?, ?)",
+                (phone_hash, row["browser_hash"], _now()),
+            )
+        return True
+
+    def _blank(self, column: Literal["phone_hash", "browser_hash"], value: str) -> None:
+        self._db.execute(f"UPDATE links SET phone_hash = NULL WHERE {column} = ?", (value,))
+
+    def unlink(self, browser_hash: str) -> None:
+        with self._db:
+            self._blank("browser_hash", browser_hash)
+
+    def unlink_phone(self, phone_hash: str) -> None:
+        with self._db:
+            self._blank("phone_hash", phone_hash)
+
+    def attach(self, run_id: int, phone_hash: str) -> bool:
+        """Puts the run on the linked page, if this phone is linked."""
+        with self._db:
+            row = self._db.execute(
+                "UPDATE links SET last_used_at = ? WHERE phone_hash = ? RETURNING id",
+                (_now(), phone_hash),
+            ).fetchone()
+            if row is None:
+                return False
+            self._db.execute("UPDATE runs SET link_id = ? WHERE id = ?", (row["id"], run_id))
+        return True
+
+    def visible_on_a_page(self, run_id: int) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM runs JOIN links ON links.id = runs.link_id "
+            "WHERE runs.id = ? AND phone_hash IS NOT NULL",
+            (run_id,),
+        ).fetchone()
+        return row is not None
+
+    # --- keeping 30 days ---
+
+    def delete_old(self, before: datetime) -> None:
+        """Runs started, and links last used, before this moment. Readings go with their run."""
+        with self._db:
+            self._db.execute("DELETE FROM runs WHERE started_at < ?", (_stamp(before),))
+            self._db.execute("DELETE FROM links WHERE last_used_at < ?", (_stamp(before),))
+            self._db.execute("DELETE FROM link_codes WHERE expires_at <= ?", (_now(),))
