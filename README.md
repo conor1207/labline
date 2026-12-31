@@ -6,7 +6,7 @@ You're in a teaching lab with gloves on, and there is no lab software to log int
 
 The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
 
-**Status:** Milestone 3 of 7. The phone server is written and tested against a stand-in for Twilio. It has not taken a real call yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-3.md).
+**Status:** Milestone 4 of 7. Interruptions, keypad entry, timeouts and call limits are written and tested against a stand-in for Twilio. It has not taken a real call yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-4.md).
 
 ## Set up
 
@@ -67,6 +67,13 @@ You need an upgraded Twilio account with the AI/ML terms accepted, a voice numbe
 3. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, and `TWILIO_AUTH_TOKEN` from the Twilio Console.
 4. Start the server with `.venv\Scripts\python -m labline.main`.
 5. Set the number's "A call comes in" to `https://<public host>/twiml`, method POST.
+
+### On a call
+
+- While a value is being read back, press 1 for yes or 2 to type it. Use `*` for the decimal point and `#` to finish.
+- After 15 seconds of silence it asks if you are there, and hangs up 15 seconds later.
+- Calls end after 6 minutes, with a warning at 5.
+- `MAX_CONCURRENT_CALLS` (5) and `MAX_CALLS_PER_DAY` (100) can be set in `.env`. The day resets at midnight UTC.
 
 ## Tests
 
