@@ -1,9 +1,0 @@
-{% extends "base.html" %}
-{% block title %}Log {{ run.code }} - Lab Line{% endblock %}
-{% block main %}
-<h1>Run {{ run.code }}</h1>
-<p>Started {{ run.started_at[:10] }}.
-{% if reload %}This page updates during the call. <a href="?live=0">Stop updating</a>{% endif %}</p>
-{% with readings=log.readings, notes=log.notes %}{% include "table.html" %}{% endwith %}
-<p><a href="/runs/{{ run.code }}.csv">Download as CSV</a></p>
-{% endblock %}

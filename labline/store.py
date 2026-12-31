@@ -268,12 +268,22 @@ class Store:
     def _blank(self, column: Literal["phone_hash", "browser_hash"], value: str) -> None:
         self._db.execute(f"UPDATE links SET phone_hash = NULL WHERE {column} = ?", (value,))
 
+    def _leave_live_runs(self, column: Literal["phone_hash", "browser_hash"], value: str) -> None:
+        """Unlinking takes a call still going on off the page: you must not go on being watched."""
+        self._db.execute(
+            "UPDATE runs SET link_id = NULL WHERE ended_at IS NULL "
+            f"AND link_id IN (SELECT id FROM links WHERE {column} = ?)",
+            (value,),
+        )
+
     def unlink(self, browser_hash: str) -> None:
         with self._db:
+            self._leave_live_runs("browser_hash", browser_hash)
             self._blank("browser_hash", browser_hash)
 
     def unlink_phone(self, phone_hash: str) -> None:
         with self._db:
+            self._leave_live_runs("phone_hash", phone_hash)
             self._blank("phone_hash", phone_hash)
 
     def attach(self, run_id: int, phone_hash: str) -> bool:

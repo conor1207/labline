@@ -469,10 +469,13 @@ class Session:
     def _type_link(self, digit: str) -> Reply:
         """With nothing waiting, six digits and a hash are a link code."""
         if digit != "#":
-            self._link_typed = f"{self._link_typed}{digit}"[-7:] if digit in "0123456789" else ""
+            # Link codes have no 1 or 2, so those are a late "yes" or "type it": start again.
+            self._link_typed = f"{self._link_typed}{digit}"[-7:] if digit in "03456789" else ""
             return Reply("")
         code, self._link_typed = self._link_typed, ""
-        return self._ready(self._link(code)) if len(code) == 6 else Reply("")
+        if not code:
+            return Reply("")
+        return self._ready(self._link(code) if len(code) == 6 else SHORT_CODE)
 
     def _link(self, code: str) -> str:
         if self._phone is None:

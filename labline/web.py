@@ -88,6 +88,13 @@ def add_web_routes(app: FastAPI, settings: ServerSettings, clock: Callable[[], f
             },
         )
 
+    def remember(response: Response, secret: str) -> None:
+        # Renewed on every visit. A linked caller is not told a run code, so losing this
+        # would lose the page.
+        response.set_cookie(
+            COOKIE, secret, max_age=400 * 86400, httponly=True, secure=True, samesite="lax"
+        )
+
     def log_of(run: Run) -> Log:
         return Log(store().readings(run.id, include_removed=True), store().notes(run.id))
 
@@ -136,6 +143,7 @@ def add_web_routes(app: FastAPI, settings: ServerSettings, clock: Callable[[], f
         if isinstance(found, Response):
             return found
         out = io.StringIO()
+        out.write("\ufeff")  # tells Excel the file is UTF-8
         rows = csv.writer(out)
         rows.writerow(
             ["time", "sample", "quantity", "value", "unit", "flag", "heard", "entry method",
@@ -166,12 +174,16 @@ def add_web_routes(app: FastAPI, settings: ServerSettings, clock: Callable[[], f
         secret = request.cookies.get(COOKIE)
         browser = _hash(secret) if secret else None
         runs = store().linked_runs(browser) if browser else []
-        return page(
+        response = page(
             "linked.html",
             link_code=store().pending_code(browser) if browser else None,
             runs=[(run, log_of(run)) for run in runs[:20]],
+            older=runs[20:],
             reload=bool(live) and browser is not None,
         )
+        if secret:
+            remember(response, secret)
+        return response
 
     @app.post("/link")
     async def link(request: Request) -> Response:
@@ -180,9 +192,7 @@ def add_web_routes(app: FastAPI, settings: ServerSettings, clock: Callable[[], f
         secret = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         store().new_link_code(_hash(secret))
         response = RedirectResponse("/my", status_code=303)
-        response.set_cookie(
-            COOKIE, secret, max_age=30 * 86400, httponly=True, secure=True, samesite="lax"
-        )
+        remember(response, secret)
         return response
 
     @app.post("/unlink")

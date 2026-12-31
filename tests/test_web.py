@@ -190,7 +190,8 @@ def rows(site: Site, code: str) -> list[dict[str, str]]:
     response = site.client.get(f"/runs/{code}.csv")
     assert response.headers["content-type"].startswith("text/csv")
     assert f"labline-{code}.csv" in response.headers["content-disposition"]
-    return list(csv.DictReader(io.StringIO(response.text)))
+    assert response.content.startswith(b"\xef\xbb\xbf")  # or Excel garbles °C and µm
+    return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
 
 
 def test_csv_keeps_precision_from_the_request(site: Site) -> None:
@@ -223,3 +224,24 @@ def test_csv_marks_removed(site: Site) -> None:
     run_id, code = site.run("1", "2")
     site.store.undo_last(run_id)
     assert [row["removed"] for row in rows(site, code)] == ["", "yes"]
+
+
+def test_each_visit_keeps_the_browser_remembered(site: Site) -> None:
+    site.client.post("/link")
+    cookie = site.client.get("/my").headers["set-cookie"].lower()
+    assert f"max-age={400 * 86400}" in cookie
+    assert "httponly" in cookie and "secure" in cookie
+
+
+def test_older_runs_are_still_listed(site: Site) -> None:
+    site.client.post("/link")
+    link_code = site.store._db.execute("SELECT code FROM link_codes").fetchone()[0]
+    site.store.link(link_code, "phone")
+    codes = []
+    for _ in range(22):
+        run_id, code = site.run("15")
+        site.store.attach(run_id, "phone")
+        codes.append(code)
+    page = site.client.get("/my").text
+    assert all(f'href="/runs/{code}"' in page for code in codes)
+    assert page.count("<table>") == 20

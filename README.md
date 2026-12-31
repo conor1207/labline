@@ -86,6 +86,7 @@ To skip the run code, press **Link my phone** and, on a call, type the code show
 - Only a keyed hash of a linked phone's number is stored, never the number or audio.
 - Someone who fakes your caller ID could link your number to their page and see readings you log afterwards. Use made-up data.
 - A hidden number can't be linked.
+- Your browser remembers the page. If you clear its cookies, link again. Readings logged before that can't be reached, because linked calls aren't given a run code.
 
 ## Host it
 

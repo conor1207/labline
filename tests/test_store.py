@@ -194,3 +194,16 @@ def test_opens_a_database_from_before_linking(tmp_path: Path) -> None:
     run = store.run_by_code("123456")
     assert run is not None and run.ended_at is None
     Store(path)  # opening again is harmless
+
+
+@pytest.mark.parametrize("unlink", ["browser", "phone"])
+def test_unlinking_takes_the_live_run_off_the_page(tmp_path: Path, unlink: str) -> None:
+    store = Store(str(tmp_path / "test.db"))
+    store.link(store.new_link_code("b"), "p")
+    ended, _ = store.start_run()
+    store.attach(ended, "p")
+    store.end_run(ended)
+    live, _ = store.start_run()
+    store.attach(live, "p")
+    store.unlink("b") if unlink == "browser" else store.unlink_phone("p")
+    assert [run.id for run in store.linked_runs("b")] == [ended]

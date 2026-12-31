@@ -175,3 +175,41 @@ def test_unlinking_during_a_call_brings_the_code_back(store: Store, by_phone: bo
     else:
         store.unlink("browser")
     assert "Your run code is" in done(session)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Okay, link 437093",
+        "Please link 437093",
+        "Yes, link 437093",
+        "hi link 437093 thank you",
+        "link to 437093",
+        "Link code: 437093 please",
+    ],
+)
+def test_politely_said_codes(said: str) -> None:
+    assert spoken_link_code(said) == "437093"
+
+
+@pytest.mark.parametrize("said", ["link four thirty seven oh nine three", "link double four 7093"])
+def test_codes_that_cannot_be_read_never_reach_the_model(said: str) -> None:
+    assert spoken_link_code(said) == ""
+
+
+@pytest.mark.parametrize("said", ["link the two samples", "okay fifteen grams", "yes"])
+def test_other_speech_is_not_a_link_code(said: str) -> None:
+    assert spoken_link_code(said) is None
+
+
+@pytest.mark.parametrize("keys", ["43709#", "4370933#"])
+def test_a_typed_code_of_the_wrong_length_is_answered(tmp_path: Path, keys: str) -> None:
+    session = caller(Store(str(tmp_path / "test.db")))
+    assert press(session, keys).text == "I need all six digits of the link code. Next?"
+
+
+@pytest.mark.parametrize("stray", ["1", "2", "11"])
+def test_a_stray_yes_key_does_not_spoil_a_code(tmp_path: Path, stray: str) -> None:
+    store = Store(str(tmp_path / "test.db"))
+    session = caller(store)
+    assert press(session, stray + store.new_link_code("b") + "#").text == f"{LINKED} Next?"
