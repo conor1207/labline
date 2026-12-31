@@ -617,3 +617,49 @@ def test_no_problem_is_not_a_rejection(session: Session) -> None:
     say(session, "x", MASS_15)
     reply = say(session, "No problem, sample B, twenty grams", log(fields("20", "B", None, "g")))
     assert reply.text == f"Let's finish this one first. {A15}"
+
+
+def test_require_reread(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    session.require_reread()
+    assert say(session, "yes").text == A15
+    assert store.readings(session.run_id) == []
+
+
+@pytest.mark.parametrize(
+    ("request_", "up_to"),
+    [
+        (MASS_15, "Fifteen, one five, grams"),
+        (THREE, "Seventeen, one seven, grams"),
+    ],
+)
+def test_reply_says_what_must_be_heard(session: Session, request_: Request, up_to: str) -> None:
+    reply = say(session, "x", request_)
+    assert reply.must_hear.endswith(up_to)
+    assert reply.text.startswith(reply.must_hear)
+
+
+def test_must_hear_survives_a_prefix(session: Session) -> None:
+    say(session, "x", MASS_15)
+    reply = say(session, "Yes. Sample B, twenty grams", log(fields("20", "B", None, "g")))
+    assert reply.must_hear == "Saved. Twenty, two zero, grams"
+
+
+def test_no_read_back_means_nothing_to_hear(session: Session) -> None:
+    say(session, "x", MASS_15)
+    assert say(session, "yes").must_hear == ""
+
+
+@pytest.mark.parametrize(("spoken", "unit_name"), [("C.", "degrees Celsius"), ("k", "kelvin")])
+def test_lone_letter_answers_the_unit_question(
+    session: Session, spoken: str, unit_name: str
+) -> None:
+    say(session, "x", log(fields("80", "A", "temperature", None)))
+    reply = say(session, spoken)  # no model request: our code must handle it
+    assert reply.text.endswith(f"{unit_name}. Temperature, sample A. Is that right?")
+
+
+def test_lone_letter_elsewhere_is_left_to_the_model(session: Session) -> None:
+    say(session, "x", log(fields("80", None, "temperature", "°C")))
+    reply = say(session, "C", correct(sample="C"))
+    assert "sample C" in reply.text

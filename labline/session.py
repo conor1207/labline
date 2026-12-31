@@ -7,7 +7,7 @@ reaches it, after our own code has recognised a yes in the caller's words.
 import asyncio
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from enum import Enum, auto
 
@@ -91,6 +91,14 @@ class State(Enum):
 class Reply:
     text: str
     end: bool = False
+    # The start of the text, up to the last value being read back. A yes can only answer
+    # this reply once the caller has had time to hear that much. Empty if nothing is read back.
+    must_hear: str = field(default="", compare=False)
+
+
+def _prefixed(prefix: str, reply: Reply) -> Reply:
+    must_hear = f"{prefix} {reply.must_hear}" if reply.must_hear else ""
+    return replace(reply, text=f"{prefix} {reply.text}", must_hear=must_hear)
 
 
 @dataclass
@@ -170,6 +178,10 @@ class Session:
         self.state = State.ENDED
         self._store.end_run(self.run_id)
 
+    def require_reread(self) -> None:
+        """The next yes repeats the read-back, because it may not be answering it."""
+        self._reread = True
+
     # --- called by take_turn ---
 
     def _save(self) -> bool:
@@ -216,8 +228,7 @@ class Session:
             return self._replace(request, heard)
         if not self._save():
             return Reply("I couldn't save that. Say yes to try again.")
-        reply = self._apply(request, heard)
-        return Reply(f"Saved. {reply.text}", reply.end)
+        return _prefixed("Saved.", self._apply(request, heard))
 
     def _replace(self, request: Request, heard: str) -> Reply:
         """Applies the request without saving, and says so if a value was replaced."""
@@ -229,7 +240,7 @@ class Session:
         replaced = isinstance(request, Log) and len(before) == 1 and after != before
         if replaced and unit and old is not None:
             dropped = speech.say_value(old, unit)
-            return Reply(f"I haven't saved {dropped}. {reply.text}", reply.end)
+            return _prefixed(f"I haven't saved {dropped}.", reply)
         return reply
 
     def _apply(self, request: Request, heard: str) -> Reply:
@@ -363,6 +374,17 @@ class Session:
         words = speech.read_back(last.sample, last.quantity, last.value, last.unit)
         return f"Your last one was: {words}"
 
+    def _unit_letter(self, transcript: str) -> str | None:
+        """"C" or "K" straight after we asked for a temperature unit is the unit, not a sample."""
+        if self.state is not State.NEED_DETAIL:
+            return None
+        draft = self._open_draft()
+        asked_for_unit = draft.sample and draft.value is not None and draft.unit is None
+        letter = normalise(transcript).upper()
+        if asked_for_unit and draft.quantity == "temperature" and letter in ("C", "K"):
+            return letter
+        return None
+
     # --- pending readings ---
 
     def _clear(self) -> None:
@@ -462,7 +484,12 @@ class Session:
             question = "Is it right?"
         else:
             question = "Is that right?"
-        return Reply(f"{prefix} {words} {question}".strip())
+        text = f"{prefix} {words} {question}".strip()
+        *earlier, last = self._pending
+        _, _, value, unit = last.complete()
+        heard = [prefix, *(draft.read_back() for draft in earlier)]
+        heard.append(speech.capitalise(speech.say_value(value, unit)))
+        return Reply(text, must_hear=" ".join(filter(None, heard)))
 
 
 async def take_turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
@@ -478,6 +505,10 @@ async def take_turn(session: Session, interpreter: Interpreter, transcript: str)
 async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
     if session.state is State.ENDED:
         return Reply("", end=True)
+
+    letter = session._unit_letter(transcript)
+    if letter:
+        return session._apply(Correct(intent="correct", unit=letter), transcript)
 
     said_yes, words, unsettled = False, transcript, False
     if session.state is State.CONFIRMING:
