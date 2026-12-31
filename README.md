@@ -4,11 +4,95 @@
 
 You're in a teaching lab with gloves on, and there is no lab software to log into. Phone Lab Line and say a reading out loud. It reads the value back, questions it if it looks wrong, and saves it only after you confirm. There is nothing to install or sign up for.
 
-Each call's readings are on a web page, found with a six-digit run code. Or link your phone once, and they appear there by themselves.
+Built for the Twilio Voice AI Hackathon, Track 1 (The Voice AI Agent).
 
-The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
+**Status:** the phone call, web page, CSV download and phone linking are written and tested against a stand-in for Twilio. Lab Line has not taken a real call or been hosted yet.
 
-**Status:** Milestone 5 of 7. The phone call, web page, CSV download and phone linking are written and tested against a stand-in for Twilio. It has not taken a real call or been hosted yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-5.md).
+## A call
+
+> **Lab Line:** Lab Line, an AI logging assistant. Tell me a reading, like "sample A, temperature, eight hundred and fifty degrees Celsius". For this demo, please use made-up data.
+>
+> **Caller:** Sample A, mass, fifteen grams.
+>
+> **Lab Line:** Fifteen, one five, grams. Mass, sample A. Is that right?
+>
+> **Caller:** Yes.
+>
+> **Lab Line:** Saved. Next?
+>
+> **Caller:** Sample A, mass, fifty grams.
+>
+> **Lab Line:** Fifty, five zero, grams. Mass, sample A. That's over three times your last reading of fifteen. Is it right?
+>
+> **Caller:** No, fifteen point two.
+>
+> **Lab Line:** Fifteen point two, one five point two, grams. Mass, sample A. Is that right?
+>
+> **Caller:** Yes. That's everything.
+>
+> **Lab Line:** Saved. You logged two readings, with none flagged. Your run code is four one seven, zero nine three. Enter it on the Lab Line page to see your log.
+
+## Architecture
+
+The language model turns speech into a structured request. **It never decides what gets saved.** Ordinary Python code checks the value, reads it back and waits for a yes.
+
+```mermaid
+flowchart TB
+    phone([Caller's phone]) <-->|voice and keypad| relay[Twilio Conversation Relay<br/>speech to text and back]
+    relay <-->|signed WebSocket| session
+
+    subgraph server [Lab Line server]
+        session[Session<br/>call state and replies]
+        checks[Checks and read-back<br/>units, limits, jumps]
+        gate{Yes, or<br/>key 1?}
+        store[(SQLite)]
+        web[Web page and CSV]
+        session <--> checks
+        session --> gate
+        gate -->|save| store
+        store --> web
+    end
+
+    session <-->|words out, request back| gemini[Gemini]
+    web <--> browser([Browser])
+```
+
+One turn of a call:
+
+1. Twilio sends the words the caller said.
+2. A plain yes or no to a read-back is handled by code. So are keypad presses and requests such as "link 437093". None of these reach Gemini.
+3. Anything else goes to Gemini, which returns one request such as "log" or "correct". Pydantic rejects anything malformed. After a failure or four seconds it tries once more, then asks the caller to repeat.
+4. Code checks the value and builds the reply from fixed templates, so the model never words a read-back.
+5. A reading is saved in one place in the code, and only after a yes or key 1.
+
+## What it does
+
+- **Separates sound-alike numbers.** Every value is said twice over: "fifteen, one five".
+- **Questions odd values.** Impossible ones, such as a temperature below absolute zero, are refused. Unusual ones, and jumps of three times or more from the last reading, need a confirmation and are saved with a flag.
+- **Keeps precision.** `15.20` stays `15.20` from the call to the CSV.
+- **Handles interruptions.** If you talk over a read-back before hearing the value, a "yes" saves nothing.
+- **Lets you fix mistakes.** Correct a value, undo the last reading, add a note or ask what you last logged. Press 2 to type a number when speech struggles.
+- **Shows the log.** Each reading appears on a web page beside the words that were heard, with a CSV download.
+- **Stays hands-free.** Link your phone once and your readings appear on your page, with no run code to write down.
+
+Lab Line handles temperature, mass, pressure, resistance, time and length.
+
+## Known limitations
+
+- It has not taken a real call yet, so how well it hears speech on a phone line is untested. The [phrase test](tests/phrases.jsonl) scored 50 of 50 on typed phrases with `gemini-3.5-flash-lite`, which says nothing about speech recognition.
+- It reads values back, but it can't help if the caller says yes to a wrong one.
+- English only. Negative values can be spoken but not typed. It never converts units.
+- The jump check needs an earlier reading of the same sample, quantity and unit.
+- There are no accounts. Anyone with a run code can see that run, and caller ID can be faked (see [the web page](#the-web-page)).
+- What you say goes to Google's Gemini API as text. On the free tier, outside the UK, EEA and Switzerland, Google's [terms](https://ai.google.dev/gemini-api/terms) let it use that to improve its products. Use made-up data.
+- It runs as one server process with a SQLite file, sized for a demo.
+- It is not an official lab record and gives no safety advice.
+
+## AI tools used
+
+- **Claude Code** wrote the plans, code, tests and documentation from a [design document](DESIGN.md), one milestone at a time. Claude Sonnet did most of the work and Claude Opus reviewed plans and changes.
+- **Gemini** (`gemini-3.5-flash-lite`) turns each transcript into a structured request while the app runs.
+- **Twilio Conversation Relay** does the speech recognition and the spoken voice.
 
 ## Set up
 
@@ -102,6 +186,6 @@ mypy
 pytest
 ```
 
-Lab Line is a demo, not an official lab record. Please use made-up data.
+## Licence
 
-Built with Claude Code for the Twilio Voice AI Hackathon. MIT licence.
+[MIT](LICENSE).
