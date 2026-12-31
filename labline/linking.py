@@ -50,7 +50,8 @@ def spoken_link_code(transcript: str) -> str | None:
         elif word in _OTHER_NUMBERS:
             unread = True
         elif word not in _FILLER or digits:
-            return None
+            # A whole code already heard must not go on to the model.
+            return "" if len(digits) >= 6 else None
     if unread:
         return ""
     if not digits:

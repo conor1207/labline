@@ -213,3 +213,8 @@ def test_a_stray_yes_key_does_not_spoil_a_code(tmp_path: Path, stray: str) -> No
     store = Store(str(tmp_path / "test.db"))
     session = caller(store)
     assert press(session, stray + store.new_link_code("b") + "#").text == f"{LINKED} Next?"
+
+
+@pytest.mark.parametrize("said", ["link 437093 um", "link 437093 is my code"])
+def test_a_code_with_words_after_it_never_reaches_the_model(said: str) -> None:
+    assert spoken_link_code(said) == ""
