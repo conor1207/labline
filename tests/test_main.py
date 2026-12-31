@@ -518,3 +518,15 @@ def test_old_runs_are_deleted_at_start(tmp_path: Path) -> None:
     server = Server(tmp_path / "test.db")
     with server.client:
         assert server.rows("SELECT id FROM runs") == []
+
+
+def test_the_host_and_port_are_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    settings = ServerSettings(
+        "key", "model", TOKEN, "h.app", ":memory:", host="0.0.0.0", port=9000
+    )  # fmt: skip
+    monkeypatch.setattr("labline.main.load_server_settings", lambda: settings)
+    monkeypatch.setattr("labline.gemini.gemini_generate", lambda *_: None)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.update(kwargs))
+    main()
+    assert (seen["host"], seen["port"], seen["access_log"]) == ("0.0.0.0", 9000, False)

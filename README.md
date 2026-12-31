@@ -4,9 +4,11 @@
 
 You're in a teaching lab with gloves on, and there is no lab software to log into. Phone Lab Line and say a reading out loud. It reads the value back, questions it if it looks wrong, and saves it only after you confirm. There is nothing to install or sign up for.
 
+Each call's readings are on a web page, found with a six-digit run code. Or link your phone once, and they appear there by themselves.
+
 The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
 
-**Status:** Milestone 4 of 7. Interruptions, keypad entry, timeouts and call limits are written and tested against a stand-in for Twilio. It has not taken a real call yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-4.md).
+**Status:** Milestone 5 of 7. The phone call, web page, CSV download and phone linking are written and tested against a stand-in for Twilio. It has not taken a real call or been hosted yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-5.md).
 
 ## Set up
 
@@ -64,7 +66,7 @@ You need an upgraded Twilio account with the AI/ML terms accepted, a voice numbe
 
 1. Run `.venv\Scripts\python -m pip install -e ".[dev]"` to get anything new.
 2. Run `ngrok config add-authtoken <your token>` once, then `ngrok http 8000`.
-3. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, and `TWILIO_AUTH_TOKEN` from the Twilio Console.
+3. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, `TWILIO_AUTH_TOKEN` from the Twilio Console, and `PHONE_HASH_KEY` to a random value from `python -c "import secrets; print(secrets.token_hex(32))"`. `PHONE_NUMBER` is optional and is shown on the web page.
 4. Start the server with `.venv\Scripts\python -m labline.main`.
 5. Set the number's "A call comes in" to `https://<public host>/twiml`, method POST.
 
@@ -74,6 +76,20 @@ You need an upgraded Twilio account with the AI/ML terms accepted, a voice numbe
 - After 15 seconds of silence it asks if you are there, and hangs up 15 seconds later.
 - Calls end after 6 minutes, with a warning at 5.
 - `MAX_CONCURRENT_CALLS` (5) and `MAX_CALLS_PER_DAY` (100) can be set in `.env`. The day resets at midnight UTC.
+
+## The web page
+
+Open `https://<public host>/`. Enter a run code to see that call's readings, what was heard beside each one, and a CSV download. Runs are deleted after 30 days.
+
+To skip the run code, press **Link my phone** and, on a call, type the code shown and press `#`, or say "link" and the digits. Say "unlink this phone" to undo it.
+
+- Only a keyed hash of a linked phone's number is stored, never the number or audio.
+- Someone who fakes your caller ID could link your number to their page and see readings you log afterwards. Use made-up data.
+- A hidden number can't be linked.
+
+## Host it
+
+[Put Lab Line on Railway](docs/deploy.md) so it works with your computer off.
 
 ## Tests
 
