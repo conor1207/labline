@@ -45,9 +45,11 @@ _YES = re.compile(
 )
 # Harmless words after a yes. Not a yes on their own.
 _AFTER_YES = re.compile(r"(?:that[’']?s it|it is|please|thanks|thank you)\b" + _GAP, re.IGNORECASE)
-_LEADING_NO = re.compile(r"\W*(?:no|nope|wrong|not)\b", re.IGNORECASE)
+_LEADING_NO = re.compile(r"\W*(?:no(?!\W+problem\b)|nope|wrong|not)\b", re.IGNORECASE)
 # The only way a new reading may follow a yes and let the pending one be saved.
-_NEXT_SAMPLE = re.compile(r"\W*(?:(?:next|and|then)\W+)*sample\b", re.IGNORECASE)
+_NEXT_SAMPLE = re.compile(
+    r"\W*(?:(?:next|and|then)\W+)*sample\W+(?!(?:is|was|should|s|name|number)\b)", re.IGNORECASE
+)
 _NO = {"no", "nope", "wrong", "that's wrong", "no that's wrong", "that's not right"}
 # What may follow a yes and still end the call. Anything else is read back again.
 _DONE = {
@@ -200,7 +202,12 @@ class Session:
         """A yes followed by more words. Saves only if they can't be about the value."""
         if isinstance(request, Log):
             moves_on = bool(_NEXT_SAMPLE.match(words)) and all(
-                reading.sample and all(_differs(reading, draft) for draft in self._pending)
+                reading.sample
+                and all(
+                    # The same value again suggests a correction, not the next reading.
+                    _differs(reading, draft) and Decimal(reading.value) != draft.value
+                    for draft in self._pending
+                )
                 for reading in request.readings
             )
         else:

@@ -548,6 +548,13 @@ def test_hang_up_during_a_turn_saves_nothing(store: Store, session: Session) -> 
         "Yeah, that isn't A, it's sample B, fifteen grams",
         "Yeah, make that sample B, fifteen grams",
         "Yes, sample B I mean, fifteen grams",
+        "Yes, sample is B, fifteen grams",
+        "Yes, sample should be B, fifteen grams",
+        "Yes, sample was B, fifteen grams",
+        "Yes, and sample's B, fifteen grams",
+        "Yes, sample B rather, fifteen grams",
+        "Yes, sample B, isn't it, fifteen grams",
+        "Yes, sample B",
     ],
 )
 def test_yes_then_sample_correction_does_not_save(
@@ -598,3 +605,15 @@ def test_yes_spoken_before_the_read_back_does_not_save(
     reply = asyncio.run(both())
     assert reply.text.startswith("Fifty, five zero, grams.")
     assert store.readings(session.run_id) == []
+
+
+def test_yes_sample_is_b_with_a_new_value_does_not_save(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    say(session, "Yes, sample is B, fifty grams", log(fields("50", "B", "mass", "g")))
+    assert store.readings(session.run_id) == []
+
+
+def test_no_problem_is_not_a_rejection(session: Session) -> None:
+    say(session, "x", MASS_15)
+    reply = say(session, "No problem, sample B, twenty grams", log(fields("20", "B", None, "g")))
+    assert reply.text == f"Let's finish this one first. {A15}"
