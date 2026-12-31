@@ -19,3 +19,7 @@ mypy
 pytest
 python simulate.py
 ```
+
+## Who does what
+
+To save credits, Sonnet does the routine work: plans, code, tests and docs. The `opus-advisor` subagent checks two things only: each milestone plan before approval, and each milestone's changes before merge. Don't call it for anything smaller.
