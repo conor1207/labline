@@ -6,22 +6,45 @@ You're in a teaching lab with gloves on, and there is no lab software to log int
 
 The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
 
-**Status:** Milestone 1 of 7. The call logic works by typing. There is no phone number, Gemini or web page yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-1.md).
+**Status:** Milestone 2 of 7. You can talk to it by typing, and Gemini understands ordinary sentences. There is no phone number or web page yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-2.md).
 
-## Try it
+## Set up
 
-You need Python 3.12 or later. No key or account is needed.
+You need Python 3.12 or later.
+
+Windows (PowerShell):
+
+```
+git clone https://github.com/conor1207/labline
+cd labline
+py -3 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+copy .env.example .env
+notepad .env
+```
+
+Mac or Linux:
 
 ```
 git clone https://github.com/conor1207/labline
 cd labline
 python3.12 -m venv .venv
-. .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
-python simulate.py
+.venv/bin/python -m pip install -e ".[dev]"
+cp .env.example .env
 ```
 
-Then type this call, one line at a time:
+For Gemini, put a key from [Google AI Studio](https://aistudio.google.com/app/apikey) after `GEMINI_API_KEY=` in `.env`. Git ignores that file. Never commit it or paste the key anywhere else. Skip the `copy` line if you already have a `.env`, because it would replace your key.
+
+## Try it
+
+On Windows write `.venv\Scripts\python`; on Mac or Linux, `.venv/bin/python`.
+
+```
+.venv\Scripts\python simulate.py --gemini    # talk to it by typing
+.venv\Scripts\python -m labline.phrase_check  # measure how well Gemini understands
+```
+
+Without `--gemini` no key is needed, but the simulator knows only the example call:
 
 ```
 Sample A, mass, fifteen grams.
@@ -31,13 +54,11 @@ No, fifteen point two.
 Yes. That's everything.
 ```
 
-Until Gemini is connected, the simulator knows only a few phrases. To try anything else, type a structured request:
-
-```
-{"intent":"log","readings":[{"sample":"A","quantity":"temperature","value":"-300","unit":"°C"}]}
-```
+On the free tier, Google may limit how fast and how often you can call it. The phrase test waits 4 seconds between phrases; use `--delay 8` if phrases are reported as "not run".
 
 ## Tests
+
+The tests use a fake in place of Gemini, so they need no key.
 
 ```
 ruff check
