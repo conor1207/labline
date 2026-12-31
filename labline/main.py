@@ -1,0 +1,198 @@
+"""The phone server: the TwiML route and the Conversation Relay WebSocket.
+
+    python -m labline.main
+
+Nothing here logs what a caller said, their number or any secret.
+"""
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import AsyncIterator, Callable
+
+import uvicorn
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+
+from labline import gemini
+from labline.checks import QUANTITIES
+from labline.config import ConfigError, ServerSettings, load_server_settings
+from labline.interpreter import Interpreter
+from labline.relay import (
+    Interrupted,
+    Prompt,
+    RelayError,
+    end_message,
+    parse_message,
+    speaking_seconds,
+    text_message,
+    twiml,
+)
+from labline.session import GREETING, SORRY, Reply, Session, take_turn
+from labline.signature import matching_variant, signed_by_twilio
+from labline.speech import UNIT_NAMES
+from labline.store import Store
+
+log = logging.getLogger("labline")
+
+HINTS = [*QUANTITIES, *dict.fromkeys(names[1] for names in UNIT_NAMES.values()), "sample"]
+
+Clock = Callable[[], float]
+Speaking = Callable[[str], float]
+# Each message with the time it arrived.
+Inbox = asyncio.Queue[tuple[float, Prompt | Interrupted]]
+
+
+class Call:
+    """One phone call: takes messages one at a time and sends each reply before the next."""
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        session: Session,
+        interpreter: Interpreter,
+        clock: Clock,
+        speaking: Speaking,
+    ) -> None:
+        self._websocket = websocket
+        self._session = session
+        self._interpreter = interpreter
+        self._clock = clock
+        self._speaking = speaking
+        self._inbox: Inbox = asyncio.Queue()
+        # A prompt that arrived before this moment can't be answering the last read-back.
+        self._heard_by = 0.0
+
+    async def run(self) -> None:
+        worker = asyncio.create_task(self._work())
+        try:
+            await self._read()
+        finally:
+            # The caller has gone. Pending readings are dropped before anything else runs.
+            self._session.hang_up()
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
+
+    async def _read(self) -> None:
+        while True:
+            data = await self._websocket.receive()
+            if data["type"] == "websocket.disconnect":
+                return
+            message = parse_message(data.get("text") or "")
+            if isinstance(message, RelayError):
+                log.warning("Twilio reported an error: %s", message.description)
+            elif message is not None:
+                self._inbox.put_nowait((self._clock(), message))
+
+    async def _work(self) -> None:
+        try:
+            while True:
+                arrived, message = await self._inbox.get()
+                if isinstance(message, Interrupted):
+                    self._session.require_reread()
+                    continue
+                if arrived < self._heard_by:
+                    self._session.require_reread()
+                reply = await self._reply_to(message.text)
+                await self._send(reply)
+                if reply.end:
+                    await self._finish(reply)
+                    return
+        except (WebSocketDisconnect, RuntimeError) as error:  # the socket closed under us
+            log.info("Call closed while replying (%s)", type(error).__name__)
+
+    async def _reply_to(self, text: str) -> Reply:
+        try:
+            return await take_turn(self._session, self._interpreter, text)
+        except Exception as error:  # an apology is better than silence
+            # The type only: the message could quote the caller.
+            log.error("Turn failed (%s)", type(error).__name__)
+            self._session.require_reread()
+            return Reply(SORRY)
+
+    async def _send(self, reply: Reply) -> None:
+        if reply.must_hear:
+            self._heard_by = self._clock() + self._speaking(reply.must_hear)
+        if reply.text:
+            await self._websocket.send_text(text_message(reply.text))
+
+    async def _finish(self, reply: Reply) -> None:
+        """Lets the run code be heard before hanging up. Says it once more if talked over."""
+        repeated = False
+        while True:
+            try:
+                async with asyncio.timeout(self._speaking(reply.text)):
+                    while True:
+                        _, message = await self._inbox.get()
+                        if isinstance(message, Interrupted) and not repeated:
+                            break
+            except TimeoutError:
+                break
+            repeated = True
+            await self._send(reply)
+        await self._websocket.send_text(end_message())
+
+
+def create_app(
+    settings: ServerSettings,
+    interpreter: Interpreter,
+    *,
+    clock: Clock = time.monotonic,
+    speaking: Speaking = speaking_seconds,
+) -> FastAPI:
+    token, host = settings.twilio_auth_token, settings.public_host
+    # Signed addresses come from our own setting, never from the request's headers.
+    twiml_url, ws_url = f"https://{host}/twiml", f"wss://{host}/ws"
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.store = Store(settings.database_path)  # in the event loop's thread
+        yield
+        app.state.store.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    def trusted(url: str, params: dict[str, str], signature: str | None) -> bool:
+        if signed_by_twilio(token, url, params, signature):
+            return True
+        variant = matching_variant(token, url, params, signature)
+        log.warning("Bad signature for %s. Near match: %s", url, variant)
+        return False
+
+    @app.post("/twiml")
+    async def answer(request: Request) -> Response:
+        form = await request.form()
+        params = {name: str(value) for name, value in form.items()}
+        if not trusted(twiml_url, params, request.headers.get("x-twilio-signature")):
+            return Response(status_code=403)
+        return Response(twiml(ws_url, GREETING, HINTS), media_type="text/xml")
+
+    @app.websocket("/ws")
+    async def relay(websocket: WebSocket) -> None:
+        if not trusted(ws_url, {}, websocket.headers.get("x-twilio-signature")):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        session = Session(websocket.app.state.store)
+        await Call(websocket, session, interpreter, clock, speaking).run()
+
+    return app
+
+
+def main() -> None:
+    # Libraries stay quiet: their chattier levels can include request contents.
+    logging.basicConfig(level=logging.WARNING)
+    log.setLevel(logging.INFO)
+    try:
+        settings = load_server_settings()
+    except ConfigError as error:
+        raise SystemExit(str(error)) from None
+    generate = gemini.gemini_generate(settings.gemini_api_key, settings.gemini_model)
+    app = create_app(settings, gemini.GeminiInterpreter(generate))
+    # Only this computer can connect; the tunnel forwards Twilio to it.
+    uvicorn.run(app, host="127.0.0.1", port=8000)
+
+
+if __name__ == "__main__":
+    main()

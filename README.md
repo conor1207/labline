@@ -6,7 +6,7 @@ You're in a teaching lab with gloves on, and there is no lab software to log int
 
 The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
 
-**Status:** Milestone 2 of 7. You can talk to it by typing, and Gemini understands ordinary sentences. There is no phone number or web page yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-2.md).
+**Status:** Milestone 3 of 7. The phone server is written and tested against a stand-in for Twilio. It has not taken a real call yet. See [DESIGN.md](DESIGN.md) and [the current plan](docs/plans/2026-12-31-milestone-3.md).
 
 ## Set up
 
@@ -57,6 +57,15 @@ Yes. That's everything.
 On the free tier, Google may limit how fast and how often you can call it. The phrase test waits 4 seconds between phrases; use `--delay 8` if phrases are reported as "not run" with status 429, which can also mean the day's limit is used up.
 
 If you see status 400 or 403, check the key in `.env`. For 404, check `GEMINI_MODEL`.
+
+## Phone calls
+
+You need an upgraded Twilio account with the AI/ML terms accepted, a voice number and [ngrok](https://ngrok.com/download).
+
+1. Run `ngrok config add-authtoken <your token>` once, then `ngrok http 8000`.
+2. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, and `TWILIO_AUTH_TOKEN` from the Twilio Console.
+3. Start the server with `.venv\Scripts\python -m labline.main`.
+4. Set the number's "A call comes in" to `https://<public host>/twiml`, method POST.
 
 ## Tests
 
