@@ -17,7 +17,7 @@ Windows (PowerShell):
 ```
 git clone https://github.com/conor1207/labline
 cd labline
-py -3 -m venv .venv
+python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 copy .env.example .env
 notepad .env
