@@ -101,6 +101,11 @@ class Store:
             if row is not None:
                 return int(row["id"]), code
 
+    def runs_since(self, moment: datetime) -> int:
+        since = moment.astimezone(UTC).isoformat(timespec="milliseconds")
+        row = self._db.execute("SELECT COUNT(*) FROM runs WHERE started_at >= ?", (since,))
+        return int(row.fetchone()[0])
+
     def end_run(self, run_id: int) -> None:
         with self._db:
             self._db.execute(

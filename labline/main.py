@@ -10,6 +10,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
@@ -19,10 +20,13 @@ from labline.checks import QUANTITIES
 from labline.config import ConfigError, ServerSettings, load_server_settings
 from labline.interpreter import Interpreter
 from labline.relay import (
+    Digit,
     Interrupted,
     Prompt,
     RelayError,
+    busy_twiml,
     end_message,
+    heard_all,
     parse_message,
     speaking_seconds,
     text_message,
@@ -35,12 +39,22 @@ from labline.store import Store
 
 log = logging.getLogger("labline")
 
+BUSY = "Lab Line is busy right now. Please call again later."
+STILL_THERE = "Are you still there?"
+ONE_MINUTE = "One minute left."
+NO_REPLY = "I'll end the call now."
+OUT_OF_TIME = "That's all the time for this call."
+
+SILENCE_SECONDS = 15.0  # before asking, and again before hanging up
+WARNING_SECONDS = 5 * 60.0
+LIMIT_SECONDS = 6 * 60.0
+
 HINTS = [*QUANTITIES, *dict.fromkeys(names[1] for names in UNIT_NAMES.values()), "sample"]
 
 Clock = Callable[[], float]
 Speaking = Callable[[str], float]
 # Each message with the time it arrived.
-Inbox = asyncio.Queue[tuple[float, Prompt | Interrupted]]
+Inbox = asyncio.Queue[tuple[float, Prompt | Interrupted | Digit]]
 
 
 class Call:
@@ -53,17 +67,26 @@ class Call:
         interpreter: Interpreter,
         clock: Clock,
         speaking: Speaking,
+        tick: float,
     ) -> None:
         self._websocket = websocket
         self._session = session
         self._interpreter = interpreter
         self._clock = clock
         self._speaking = speaking
+        self._tick = tick  # how often the timers are looked at
         self._inbox: Inbox = asyncio.Queue()
         # A prompt that arrived before this moment can't be answering the last read-back.
         self._heard_by = 0.0
         # When Twilio should finish speaking everything sent so far.
-        self._playing_until = 0.0
+        # Twilio speaks the greeting itself, so it is counted from the start.
+        self._started = clock()
+        self._playing_until = self._started + speaking(GREETING)
+        # When the last read-back starts playing, and what of it must be heard.
+        self._read_back = (0.0, "")
+        self._last_heard_from = self._started
+        self._asked_if_there = False
+        self._warned = False
 
     async def run(self) -> None:
         worker = asyncio.create_task(self._work())
@@ -93,19 +116,58 @@ class Call:
     async def _work(self) -> None:
         try:
             while True:
-                arrived, message = await self._inbox.get()
-                if isinstance(message, Interrupted):
-                    self._session.require_reread()
+                reply = await self._next_reply()
+                if reply is None:
                     continue
-                if arrived < self._heard_by:
-                    self._session.require_reread()
-                reply = await self._reply_to(message.text)
                 await self._send(reply)
                 if reply.end:
                     await self._finish(reply)
                     return
         except (WebSocketDisconnect, RuntimeError) as error:  # the socket closed under us
             log.info("Call closed while replying (%s)", type(error).__name__)
+
+    async def _next_reply(self) -> Reply | None:
+        """What to say next: the answer to a message, or something a timer calls for."""
+        timed = self._timed()
+        if timed is not None:
+            return timed
+        try:
+            async with asyncio.timeout(self._tick):
+                arrived, message = await self._inbox.get()
+        except TimeoutError:
+            return None
+        self._last_heard_from = arrived
+        self._asked_if_there = False
+        if isinstance(message, Interrupted):
+            start, must_hear = self._read_back
+            # A full match only avoids a new re-read. It never undoes anything.
+            if not (arrived >= start and heard_all(must_hear, message.heard)):
+                self._session.require_reread()
+            return None
+        if arrived < self._heard_by:
+            self._session.require_reread()
+        if isinstance(message, Digit):
+            return self._session.press(message.digit)
+        return await self._reply_to(message.text)
+
+    def _timed(self) -> Reply | None:
+        """Runs between messages, never during a turn."""
+        now = self._clock()
+        if now - self._started >= LIMIT_SECONDS:
+            return self._session.close_now(OUT_OF_TIME)
+        if now - self._started >= WARNING_SECONDS and not self._warned:
+            self._warned = True
+            # A yes after this may be answering the warning.
+            self._session.require_reread()
+            return Reply(ONE_MINUTE)
+        quiet_since = max(self._playing_until, self._last_heard_from)
+        if now - quiet_since >= SILENCE_SECONDS and self._inbox.empty():
+            if self._asked_if_there:
+                return self._session.close_now(NO_REPLY)
+            self._asked_if_there = True
+            self._session.require_reread()
+            return Reply(STILL_THERE)
+        return None
 
     async def _reply_to(self, text: str) -> Reply:
         try:
@@ -122,6 +184,7 @@ class Call:
             start = max(self._clock(), self._playing_until)
             if reply.must_hear:
                 self._heard_by = start + self._speaking(reply.must_hear)
+                self._read_back = (start, reply.must_hear)
             self._playing_until = start + self._speaking(reply.text)
             await self._websocket.send_text(text_message(reply.text))
 
@@ -148,6 +211,7 @@ def create_app(
     *,
     clock: Clock = time.monotonic,
     speaking: Speaking = speaking_seconds,
+    tick: float = 0.5,
 ) -> FastAPI:
     token, host = settings.twilio_auth_token, settings.public_host
     # Signed addresses come from our own setting, never from the request's headers.
@@ -168,12 +232,23 @@ def create_app(
         log.warning("Bad signature for %s. Near match: %s", url, variant)
         return False
 
+    open_calls = 0
+
+    def full(store: Store) -> bool:
+        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        return (
+            open_calls >= settings.max_concurrent_calls
+            or store.runs_since(midnight) >= settings.max_calls_per_day
+        )
+
     @app.post("/twiml")
     async def answer(request: Request) -> Response:
         form = await request.form()
         params = {name: str(value) for name, value in form.items()}
         if not trusted(twiml_url, params, request.headers.get("x-twilio-signature")):
             return Response(status_code=403)
+        if full(request.app.state.store):
+            return Response(busy_twiml(BUSY), media_type="text/xml")
         return Response(twiml(ws_url, GREETING, HINTS), media_type="text/xml")
 
     @app.websocket("/ws")
@@ -181,9 +256,28 @@ def create_app(
         if not trusted(ws_url, {}, websocket.headers.get("x-twilio-signature")):
             await websocket.close(code=1008)
             return
-        await websocket.accept()
-        session = Session(websocket.app.state.store)
-        await Call(websocket, session, interpreter, clock, speaking).run()
+        nonlocal open_calls
+        store = websocket.app.state.store
+        # Checked and claimed with no await in between, so two calls can't take one place.
+        if full(store):
+            await websocket.accept()
+            await turn_away(websocket)
+            return
+        open_calls += 1
+        try:
+            await websocket.accept()
+            session = Session(store)
+            await Call(websocket, session, interpreter, clock, speaking, tick).run()
+        finally:
+            open_calls -= 1
+
+    async def turn_away(websocket: WebSocket) -> None:
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await websocket.send_text(text_message(BUSY))
+            await asyncio.sleep(speaking(BUSY))
+            await websocket.send_text(end_message())
+            while (await websocket.receive())["type"] != "websocket.disconnect":
+                pass
 
     return app
 

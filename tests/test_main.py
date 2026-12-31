@@ -54,11 +54,16 @@ class Clock:
 
 
 class Server:
-    def __init__(self, path: Path, speaking: Callable[[str], float] = lambda _: 0.3) -> None:
+    def __init__(
+        self,
+        path: Path,
+        speaking: Callable[[str], float] = lambda _: 0.3,
+        **limits: int,
+    ) -> None:
         self.db = path
         self.clock = Clock()
-        settings = ServerSettings("key", "model", TOKEN, "h.app", str(path))
-        app = create_app(settings, Phone(), clock=self.clock, speaking=speaking)
+        settings = ServerSettings("key", "model", TOKEN, "h.app", str(path), **limits)
+        app = create_app(settings, Phone(), clock=self.clock, speaking=speaking, tick=0.01)
         self.client = TestClient(app)
 
     @contextmanager
@@ -246,3 +251,196 @@ def test_no_access_log(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.update(kwargs))
     main()
     assert seen["access_log"] is False and seen["host"] == "127.0.0.1"
+
+
+def key(ws: Any, digits: str) -> None:
+    for digit in digits:
+        ws.send_json({"type": "dtmf", "digit": digit})
+
+
+def interrupt(ws: Any, heard: str) -> None:
+    ws.send_json({"type": "interrupt", "utteranceUntilInterrupt": heard})
+
+
+def quiet() -> None:
+    time.sleep(0.1)  # several ticks, so a timer that was going to fire has fired
+
+
+def test_interrupt_after_the_value_still_allows_yes(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        server.clock.now += 5
+        interrupt(ws, "Fifteen, one five, grams. Mass,")
+        server.say(ws, "yes", after=0)
+        assert server.heard(ws) == "Saved. Next?"
+
+
+def test_a_match_does_not_skip_the_time_check(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        interrupt(ws, "Fifteen, one five, grams.")
+        server.say(ws, "yes", after=0.1)
+        assert server.heard(ws) == A15
+
+
+def test_a_match_does_not_clear_an_earlier_cut_off(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        interrupt(ws, "Fifteen")
+        server.clock.now += 1
+        interrupt(ws, "Fifteen, one five, grams.")
+        server.say(ws, "yes")
+        assert server.heard(ws) == A15
+
+
+def test_key_1_goes_through_the_heard_check(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        key(ws, "1")
+        assert server.heard(ws) == A15
+        server.clock.now += 5
+        key(ws, "1")
+        assert server.heard(ws) == "Saved. Next?"
+        assert server.rows() == ["15"]
+
+
+def test_typing_over_the_phone(server: Server, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="labline")
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        key(ws, "2")
+        assert server.heard(ws).startswith("Type the value")
+        key(ws, "73*25#")
+        assert server.heard(ws).startswith("Seventy-three point two five")
+        server.say(ws, "yes")
+        assert server.heard(ws) == "Saved. Next?"
+        assert server.rows() == ["73.25"]
+    assert "73" not in caplog.text
+
+
+def test_silence_asks_then_ends(server: Server) -> None:
+    with server.call() as ws:
+        server.clock.now += 14
+        quiet()
+        server.clock.now += 2
+        assert server.heard(ws) == "Are you still there?"
+        server.clock.now += 14
+        quiet()
+        server.clock.now += 2
+        assert server.heard(ws).startswith("I'll end the call now. You didn't log any readings.")
+        assert ws.receive_json() == {"type": "end"}
+
+
+def test_speaking_restarts_the_silence(server: Server) -> None:
+    with server.call() as ws:
+        server.clock.now += 16
+        assert server.heard(ws) == "Are you still there?"
+        server.say(ws, "fifteen", after=1)
+        assert server.heard(ws) == A15
+        server.clock.now += 16
+        assert server.heard(ws) == "Are you still there?"
+
+
+def test_yes_to_are_you_there_does_not_save(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        server.clock.now += 17
+        assert server.heard(ws) == "Are you still there?"
+        server.say(ws, "yes")
+        assert server.heard(ws) == A15
+        assert server.rows() == []
+
+
+def test_no_silence_question_over_the_greeting(tmp_path: Path) -> None:
+    server = Server(tmp_path / "test.db", lambda text: 30.0 if "AI logging" in text else 0.3)
+    with server.client, server.call() as ws:
+        server.clock.now += 40
+        quiet()
+        server.say(ws, "fifteen", after=0)
+        assert server.heard(ws) == A15
+
+
+def keep_talking(server: Server, ws: Any, until: float) -> None:
+    """Passes time without ever going quiet for long enough to be asked."""
+    while server.clock.now < until:
+        server.say(ws, "mumble", after=min(10.0, until - server.clock.now))
+        server.heard(ws)
+
+
+def test_warning_then_end(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "fifteen")
+        server.heard(ws)
+        start = server.clock.now - 5
+        keep_talking(server, ws, start + 295)
+        server.clock.now = start + 301
+        assert server.heard(ws) == "One minute left."
+        server.say(ws, "yes", after=1)
+        assert "Fifteen" in server.heard(ws)
+        assert server.rows() == []
+        keep_talking(server, ws, start + 355)
+        server.clock.now = start + 361
+        goodbye = server.heard(ws)
+        assert goodbye.startswith("That's all the time for this call. I didn't save")
+        assert ws.receive_json() == {"type": "end"}
+        assert server.rows() == []
+
+
+def test_limit_falls_due_during_a_slow_turn(server: Server) -> None:
+    with server.call() as ws:
+        quiet()
+        server.say(ws, "slow fifteen", after=1)
+        time.sleep(0.05)
+        server.clock.now += 400
+        assert server.heard(ws) == A15  # the turn finishes first
+        assert server.heard(ws).startswith("That's all the time")
+        assert ws.receive_json() == {"type": "end"}
+
+
+def test_slow_turn_is_not_silence(server: Server) -> None:
+    with server.call() as ws:
+        server.say(ws, "slow fifteen", after=1)
+        time.sleep(0.05)
+        server.clock.now += 20
+        assert server.heard(ws) == A15
+        quiet()
+        server.say(ws, "mumble", after=1)
+        assert server.heard(ws).startswith(SORRY)
+
+
+def signed_twiml(server: Server) -> str:
+    url = "https://h.app/twiml"
+    signature = RequestValidator(TOKEN).compute_signature(url, {"CallSid": "CA1", "CallerCity": ""})
+    return str(post(server, signature).text)
+
+
+def test_concurrent_limit(tmp_path: Path) -> None:
+    server = Server(tmp_path / "test.db", max_concurrent_calls=1)
+    with server.client:
+        with server.call():
+            assert "<Hangup" in signed_twiml(server)
+            with server.call() as second:
+                assert server.heard(second).startswith("Lab Line is busy")
+                assert second.receive_json() == {"type": "end"}
+            assert len(server.rows("SELECT id FROM runs")) == 1
+        time.sleep(0.1)
+        assert "<ConversationRelay" in signed_twiml(server)
+
+
+def test_daily_limit(tmp_path: Path) -> None:
+    server = Server(tmp_path / "test.db", max_calls_per_day=1)
+    with server.client:
+        assert "<ConversationRelay" in signed_twiml(server)
+        with server.call():
+            pass
+        assert "<Say" in signed_twiml(server)
+        db = sqlite3.connect(server.db)
+        with db:
+            db.execute("UPDATE runs SET started_at = '2000-01-01T00:00:00.000+00:00'")
+        assert "<ConversationRelay" in signed_twiml(server)

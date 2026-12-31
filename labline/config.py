@@ -25,6 +25,8 @@ class ServerSettings(Settings):
     twilio_auth_token: str = field(default="", repr=False)
     public_host: str = ""
     database_path: str = "labline.db"
+    max_concurrent_calls: int = 5
+    max_calls_per_day: int = 100
 
 
 def _read(env_file: str) -> dict[str, str]:
@@ -37,6 +39,13 @@ def _required(values: dict[str, str], name: str) -> str:
     if not values.get(name):
         raise ConfigError(f"{name} is missing. Put it in the .env file.")
     return values[name]
+
+
+def _count(values: dict[str, str], name: str, default: int) -> int:
+    text = values.get(name) or str(default)
+    if not (text.isascii() and text.isdigit()):
+        raise ConfigError(f"{name} has to be a whole number. Check the .env file.")
+    return int(text)
 
 
 def load_settings(env_file: str = ".env") -> Settings:
@@ -57,4 +66,6 @@ def load_server_settings(env_file: str = ".env") -> ServerSettings:
         twilio_auth_token=_required(values, "TWILIO_AUTH_TOKEN"),
         public_host=host,
         database_path=values.get("DATABASE_PATH") or "labline.db",
+        max_concurrent_calls=_count(values, "MAX_CONCURRENT_CALLS", 5),
+        max_calls_per_day=_count(values, "MAX_CALLS_PER_DAY", 100),
     )

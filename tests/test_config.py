@@ -70,3 +70,20 @@ def test_missing_server_setting(
     text = "".join(line + "\n" for line in SERVER.splitlines() if not line.startswith(name))
     with pytest.raises(ConfigError, match=name):
         load_server_settings(env_file(tmp_path, text))
+
+
+def test_call_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("MAX_CONCURRENT_CALLS", "MAX_CALLS_PER_DAY"):
+        monkeypatch.delenv(name, raising=False)
+    settings = load_server_settings(env_file(tmp_path, SERVER))
+    assert (settings.max_concurrent_calls, settings.max_calls_per_day) == (5, 100)
+    text = SERVER + "MAX_CONCURRENT_CALLS=2\nMAX_CALLS_PER_DAY=7\n"
+    settings = load_server_settings(env_file(tmp_path, text))
+    assert (settings.max_concurrent_calls, settings.max_calls_per_day) == (2, 7)
+
+
+@pytest.mark.parametrize("value", ["many", "-1", "2.5"])
+def test_bad_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.delenv("MAX_CALLS_PER_DAY", raising=False)
+    with pytest.raises(ConfigError, match="MAX_CALLS_PER_DAY"):
+        load_server_settings(env_file(tmp_path, SERVER + f"MAX_CALLS_PER_DAY={value}\n"))

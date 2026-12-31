@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -105,3 +106,10 @@ def test_end_run_keeps_the_first_end_time(store: Store) -> None:
     ended = store.ended_at(run_id)
     store.end_run(run_id)
     assert ended is not None and store.ended_at(run_id) == ended
+
+
+def test_runs_since(store: Store) -> None:
+    store.start_run()
+    now = datetime.now(UTC)
+    assert store.runs_since(now - timedelta(hours=1)) == 1
+    assert store.runs_since(now + timedelta(hours=1)) == 0

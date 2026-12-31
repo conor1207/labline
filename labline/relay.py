@@ -5,6 +5,8 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from labline.interpreter import normalise
+
 
 @dataclass(frozen=True)
 class Prompt:
@@ -17,13 +19,25 @@ class Prompt:
 class Interrupted:
     """The caller talked over the agent."""
 
+    heard: str = ""  # what had been spoken when they did
+
+
+@dataclass(frozen=True)
+class Digit:
+    """A key pressed on the phone."""
+
+    digit: str
+
 
 @dataclass(frozen=True)
 class RelayError:
     description: str
 
 
-def parse_message(raw: str) -> Prompt | Interrupted | RelayError | None:
+Message = Prompt | Interrupted | Digit | RelayError
+
+
+def parse_message(raw: str) -> Message | None:
     """None means ignore it. The setup message holds the caller's number, so it is ignored."""
     try:
         data = json.loads(raw)
@@ -37,7 +51,12 @@ def parse_message(raw: str) -> Prompt | Interrupted | RelayError | None:
             if data.get("last") is True and isinstance(text, str) and text.strip():
                 return Prompt(text)
         case "interrupt":
-            return Interrupted()
+            heard = data.get("utteranceUntilInterrupt")
+            return Interrupted(heard if isinstance(heard, str) else "")
+        case "dtmf":
+            digit = data.get("digit")
+            if isinstance(digit, str) and len(digit) == 1:
+                return Digit(digit)
         case "error":
             return RelayError(str(data.get("description", ""))[:200])
     return None
@@ -62,6 +81,19 @@ def twiml(ws_url: str, greeting: str, hints: Sequence[str]) -> str:
         dtmfDetection="true",
         hints=",".join(hints),
     )
+    return ET.tostring(response, encoding="unicode")
+
+
+def heard_all(must_hear: str, heard: str) -> bool:
+    """Whether what was spoken starts with everything the caller had to hear, in whole words."""
+    needed = normalise(must_hear).split()
+    return bool(needed) and normalise(heard).split()[: len(needed)] == needed
+
+
+def busy_twiml(message: str) -> str:
+    response = ET.Element("Response")
+    ET.SubElement(response, "Say").text = message
+    ET.SubElement(response, "Hangup")
     return ET.tostring(response, encoding="unicode")
 
 

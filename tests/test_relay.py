@@ -4,10 +4,13 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from labline.relay import (
+    Digit,
     Interrupted,
     Prompt,
     RelayError,
+    busy_twiml,
     end_message,
+    heard_all,
     parse_message,
     speaking_seconds,
     text_message,
@@ -25,7 +28,7 @@ def test_prompt() -> None:
 
 
 def test_interrupt_and_error() -> None:
-    assert parse_message(message(type="interrupt", utteranceUntilInterrupt="x")) == Interrupted()
+    assert parse_message(message(type="interrupt", utteranceUntilInterrupt="x")) == Interrupted("x")
     assert parse_message(message(type="error", description="bad")) == RelayError("bad")
 
 
@@ -37,7 +40,6 @@ def test_interrupt_and_error() -> None:
         message(type="prompt", voicePrompt=5, last=True),
         message(type="prompt", last=True),
         message(type="setup", sessionId="x", **{"from": "+440000000000"}),
-        message(type="dtmf", digit="1"),
         message(type="something new"),
         message(voicePrompt="x"),
         "[]",
@@ -72,3 +74,37 @@ def test_twiml() -> None:
 def test_speaking_time_grows_with_words() -> None:
     assert speaking_seconds("") > 0
     assert speaking_seconds("one two three four five") == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize(
+    ("must_hear", "heard", "expected"),
+    [
+        ("Fifteen, one five, grams", "Fifteen, one five, grams. Mass,", True),
+        ("Fifteen, one five, grams", "Fifteen, one five, grams", True),
+        ("Fifteen, one five, grams", "Fifteen, one", False),
+        ("Fifteen, one five, grams", "Fifteen, one five,", False),
+        ("Five, grams", "Fifteen, one five, grams", False),
+        ("Five, grams", "Twenty-five, two five, grams", False),
+        ("Fifteen", "Fifteenth of May", False),
+        ("Five, grams", "Mass. Five, grams", False),
+        ("Fifteen, grams", "", False),
+        ("", "anything", False),
+    ],
+)
+def test_heard_all(must_hear: str, heard: str, expected: bool) -> None:
+    assert heard_all(must_hear, heard) is expected
+
+
+def test_dtmf_and_interrupt_text() -> None:
+    assert parse_message(message(type="dtmf", digit="#")) == Digit("#")
+    assert parse_message(message(type="dtmf", digit="12")) is None
+    assert parse_message(message(type="dtmf")) is None
+    heard = message(type="interrupt", utteranceUntilInterrupt="Fifteen")
+    assert parse_message(heard) == Interrupted("Fifteen")
+    assert parse_message(message(type="interrupt")) == Interrupted("")
+
+
+def test_busy_twiml() -> None:
+    root = ET.fromstring(busy_twiml("Please call <later>."))
+    assert [child.tag for child in root] == ["Say", "Hangup"]
+    assert root[0].text == "Please call <later>."
