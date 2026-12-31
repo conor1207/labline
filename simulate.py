@@ -1,7 +1,7 @@
 """Talk to Lab Line by typing, with no phone, key or account.
 
-Until Gemini is connected, it knows the phrases in PHRASES. To try anything else,
-type a structured request as JSON, for example:
+With --gemini it understands ordinary sentences, using the key in .env. Without it,
+it knows only the phrases in PHRASES. Either way you can also type a structured request as JSON, for example:
 {"intent": "log", "readings": [{"sample": "A", "quantity": "mass", "value": "15", "unit": "g"}]}
 """
 
@@ -9,9 +9,12 @@ import argparse
 import asyncio
 from collections.abc import Sequence
 
+from labline import gemini
+from labline.config import ConfigError, load_settings
 from labline.interpreter import (
     Correct,
     FakeInterpreter,
+    Interpreter,
     Log,
     ReadingFields,
     Request,
@@ -38,16 +41,31 @@ PHRASES: dict[str, Request] = {
 }
 
 
-class TypedInterpreter(FakeInterpreter):
+class TypedInterpreter:
+    """Lets a line of JSON stand in for what the other interpreter would have returned."""
+
+    def __init__(self, spoken: Interpreter) -> None:
+        self._spoken = spoken
+
     async def interpret(self, transcript: str) -> Request:
         if transcript.lstrip().startswith("{"):
             return parse_request(transcript)
-        return await super().interpret(transcript)
+        return await self._spoken.interpret(transcript)
 
 
-async def _call(store: Store) -> None:
+def _interpreter(use_gemini: bool) -> TypedInterpreter:
+    if not use_gemini:
+        return TypedInterpreter(FakeInterpreter(PHRASES))
+    try:
+        settings = load_settings()
+    except ConfigError as error:
+        raise SystemExit(str(error)) from None
+    generate = gemini.gemini_generate(settings.gemini_api_key, settings.gemini_model)
+    return TypedInterpreter(gemini.GeminiInterpreter(generate))
+
+
+async def _call(store: Store, interpreter: Interpreter) -> None:
     session = Session(store)
-    interpreter = TypedInterpreter(PHRASES)
     print(f"Run code: {session.code}")
     print(f"Agent:  {session.greeting()}")
     while True:
@@ -72,9 +90,12 @@ async def _call(store: Store) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Talk to Lab Line by typing.")
     parser.add_argument("--db", default="simulate.db", help="SQLite file (default: simulate.db)")
-    store = Store(parser.parse_args(argv).db)
+    parser.add_argument("--gemini", action="store_true", help="understand sentences with Gemini")
+    args = parser.parse_args(argv)
+    interpreter = _interpreter(args.gemini)
+    store = Store(args.db)
     try:
-        asyncio.run(_call(store))
+        asyncio.run(_call(store, interpreter))
     finally:
         store.close()
 
