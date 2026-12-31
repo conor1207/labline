@@ -45,6 +45,9 @@ _YES = re.compile(
 )
 # Harmless words after a yes. Not a yes on their own.
 _AFTER_YES = re.compile(r"(?:that[’']?s it|it is|please|thanks|thank you)\b" + _GAP, re.IGNORECASE)
+_LEADING_NO = re.compile(r"\W*(?:no|nope|wrong|not)\b", re.IGNORECASE)
+# The only way a new reading may follow a yes and let the pending one be saved.
+_NEXT_SAMPLE = re.compile(r"\W*(?:(?:next|and|then)\W+)*sample\b", re.IGNORECASE)
 _NO = {"no", "nope", "wrong", "that's wrong", "no that's wrong", "that's not right"}
 # What may follow a yes and still end the call. Anything else is read back again.
 _DONE = {
@@ -54,7 +57,7 @@ _DONE = {
 }  # fmt: skip
 # Words that mean the caller may be changing their mind about what they just agreed to.
 _SECOND_THOUGHTS = re.compile(
-    r"\b(?:but|actually|wait|hang on|hold on|sorry|no|not|except|instead|meant|change)\b",
+    r"\b(?:but|actually|wait|hang on|hold on|sorry|no|not|except|instead|mean|meant|change)\b",
     re.IGNORECASE,
 )
 
@@ -196,7 +199,7 @@ class Session:
     def _yes_and(self, request: Request, words: str, heard: str, unsettled: bool) -> Reply:
         """A yes followed by more words. Saves only if they can't be about the value."""
         if isinstance(request, Log):
-            moves_on = all(
+            moves_on = bool(_NEXT_SAMPLE.match(words)) and all(
                 reading.sample and all(_differs(reading, draft) for draft in self._pending)
                 for reading in request.readings
             )
@@ -457,7 +460,11 @@ class Session:
 
 async def take_turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
     """One caller turn. A clear yes or no never reaches the model."""
+    waited = session.lock.locked()
     async with session.lock:
+        # Words spoken while we were still busy can't be answering a read-back not yet sent.
+        if waited and session.state is State.CONFIRMING:
+            session._reread = True
         return await _turn(session, interpreter, transcript)
 
 
@@ -472,6 +479,9 @@ async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> 
             return session._plain_yes()
         if is_plain_no(words):
             return session._plain_no()
+        if _LEADING_NO.match(words):
+            # Even if the rest is garbled, the value has been rejected.
+            session._disputed = True
         # Set before the model is asked, so that a failure or an unclear reply still counts.
         unsettled = session._disputed or session._reread
         session._reread = True

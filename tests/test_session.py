@@ -538,3 +538,63 @@ def test_hang_up_during_a_turn_saves_nothing(store: Store, session: Session) -> 
     reply = asyncio.run(take_turn(session, HangsUp(MASS_15), "fifteen grams"))
     assert reply.end
     assert store.readings(session.run_id) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Yeah, nope, sample B, fifteen grams",
+        "Yeah, wrong, sample B, fifteen grams",
+        "Yeah, that isn't A, it's sample B, fifteen grams",
+        "Yeah, make that sample B, fifteen grams",
+        "Yes, sample B I mean, fifteen grams",
+    ],
+)
+def test_yes_then_sample_correction_does_not_save(
+    store: Store, session: Session, text: str
+) -> None:
+    say(session, "x", MASS_15)
+    say(session, text, log(fields("15", "B", "mass", "g")))
+    assert store.readings(session.run_id) == []
+
+
+@pytest.mark.parametrize("text", ["Yes. Next, sample B, twenty grams", "Yes, and sample B, 20 g"])
+def test_yes_then_next_sample_still_saves(store: Store, session: Session, text: str) -> None:
+    say(session, "x", MASS_15)
+    say(session, text, log(fields("20", "B", None, "g")))
+    assert saved(store, session) == ["A mass 15 g"]
+
+
+def test_no_with_a_new_sample_changes_the_sample(session: Session) -> None:
+    say(session, "x", MASS_15)
+    reply = say(session, "No, sample B, fifteen grams", log(fields("15", "B", None, "g")))
+    assert reply.text == "Fifteen, one five, grams. Mass, sample B. Is that right?"
+
+
+@pytest.mark.parametrize(
+    ("first", "slow_text", "slow_request"),
+    [
+        (MASS_15, "Actually fifty", correct(value="50")),
+        (None, "sample A, mass, fifty grams", FIFTY_A),
+    ],
+)
+def test_yes_spoken_before_the_read_back_does_not_save(
+    store: Store, session: Session, first: Request | None, slow_text: str, slow_request: Request
+) -> None:
+    class Slow(Scripted):
+        async def interpret(self, transcript: str) -> Request:
+            await asyncio.sleep(0.02)
+            return await super().interpret(transcript)
+
+    async def both() -> Reply:
+        _, second = await asyncio.gather(
+            take_turn(session, Slow(slow_request), slow_text),
+            take_turn(session, Scripted(None), "Yes"),
+        )
+        return second
+
+    if first:
+        say(session, "x", first)
+    reply = asyncio.run(both())
+    assert reply.text.startswith("Fifty, five zero, grams.")
+    assert store.readings(session.run_id) == []
