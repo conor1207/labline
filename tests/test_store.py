@@ -1,0 +1,106 @@
+import sqlite3
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from labline.store import NewReading, Store
+
+
+def reading(value: str = "15", sample: str = "A", quantity: str = "mass") -> NewReading:
+    return NewReading(sample, quantity, Decimal(value), "g", None, "what I heard", "voice")
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    return Store(str(tmp_path / "test.db"))
+
+
+def values(store: Store, run_id: int, include_removed: bool = False) -> list[str]:
+    return [str(r.value) for r in store.readings(run_id, include_removed)]
+
+
+def test_precision_survives_reopening(tmp_path: Path) -> None:
+    path = str(tmp_path / "test.db")
+    first = Store(path)
+    run_id, _ = first.start_run()
+    first.save_readings(run_id, [reading("15.20"), reading("0.0000001")])
+    assert [format(r.value, "f") for r in Store(path).readings(run_id)] == ["15.20", "0.0000001"]
+
+
+def test_all_fields_round_trip(store: Store) -> None:
+    run_id, _ = store.start_run()
+    new = NewReading("B", "mass", Decimal("5"), "kg", "too big", "five kilos", "keypad")
+    store.save_readings(run_id, [new])
+    saved = store.readings(run_id)[0]
+    assert (saved.sample, saved.quantity, saved.value, saved.unit) == ("B", "mass", Decimal(5), "kg")
+    assert (saved.flag_reason, saved.heard, saved.entry_method) == (
+        "too big",
+        "five kilos",
+        "keypad",
+    )
+    assert saved.created_at.endswith("+00:00")
+
+
+def test_failed_save_keeps_nothing(store: Store) -> None:
+    run_id, _ = store.start_run()
+    broken = NewReading("A", "mass", Decimal(1), "g", None, None, "voice")  # type: ignore[arg-type]
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_readings(run_id, [reading("1"), reading("2"), broken])
+    assert store.readings(run_id) == []
+
+
+def test_undo_marks_most_recent_active_reading(store: Store) -> None:
+    run_id, _ = store.start_run()
+    store.save_readings(run_id, [reading("1"), reading("2")])
+    undone = store.undo_last(run_id)
+    assert undone is not None and undone.value == 2
+    assert values(store, run_id) == ["1"]
+    assert values(store, run_id, include_removed=True) == ["1", "2"]
+    assert [r.removed_at is None for r in store.readings(run_id, True)] == [True, False]
+    second = store.undo_last(run_id)
+    assert second is not None and second.value == 1
+    assert store.undo_last(run_id) is None
+
+
+def test_last_reading(store: Store) -> None:
+    run_id, _ = store.start_run()
+    store.save_readings(run_id, [reading("1", "A"), reading("2", "B"), reading("3", "A")])
+    store.undo_last(run_id)
+    last = store.last_reading(run_id, "a", "mass", "g")
+    assert last is not None and last.value == 1
+    latest = store.last_reading(run_id, None, None)
+    assert latest is not None and latest.value == 2
+    assert store.last_reading(run_id, "A", "mass", "kg") is None
+
+
+def test_runs_are_separate(store: Store) -> None:
+    first, _ = store.start_run()
+    second, _ = store.start_run()
+    store.save_readings(first, [reading("1")])
+    assert store.readings(second) == []
+    assert store.undo_last(second) is None
+    assert store.last_reading(second, "A", "mass") is None
+    assert values(store, first) == ["1"]
+
+
+def test_codes_are_unique_and_keep_zeros(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    numbers = iter([93, 93, 417093])
+    monkeypatch.setattr("secrets.randbelow", lambda _: next(numbers))
+    assert store.start_run()[1] == "000093"
+    assert store.start_run()[1] == "417093"
+
+
+def test_notes(store: Store) -> None:
+    run_id, _ = store.start_run()
+    store.add_note(run_id, "the crucible is cracked")
+    assert store.notes(run_id) == ["the crucible is cracked"]
+
+
+def test_end_run_keeps_the_first_end_time(store: Store) -> None:
+    run_id, _ = store.start_run()
+    assert store.ended_at(run_id) is None
+    store.end_run(run_id)
+    ended = store.ended_at(run_id)
+    store.end_run(run_id)
+    assert ended is not None and store.ended_at(run_id) == ended
