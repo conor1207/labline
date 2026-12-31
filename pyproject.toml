@@ -9,7 +9,7 @@ description = "The voice agent that won't write down a wrong number"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2"]
+dependencies = ["google-genai>=3,<4", "pydantic>=2", "python-dotenv>=1"]
 
 [project.optional-dependencies]
 dev = ["mypy", "pytest", "ruff"]

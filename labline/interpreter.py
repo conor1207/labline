@@ -61,6 +61,10 @@ class InterpreterError(Exception):
     """The transcript could not be turned into a valid request."""
 
 
+class InterpreterUnavailable(InterpreterError):
+    """No answer at all: network or API trouble, a rate limit or a timeout."""
+
+
 def parse_request(raw: str) -> Request:
     try:
         return _ADAPTER.validate_json(raw)
