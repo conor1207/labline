@@ -3,7 +3,7 @@
 import json
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from labline.interpreter import normalise
 
@@ -13,6 +13,13 @@ class Prompt:
     """A finished sentence from the caller."""
 
     text: str
+
+
+@dataclass(frozen=True)
+class Setup:
+    """The start of a call."""
+
+    caller: str = field(repr=False)  # their number, so it must never be printed
 
 
 @dataclass(frozen=True)
@@ -34,11 +41,11 @@ class RelayError:
     description: str
 
 
-Message = Prompt | Interrupted | Digit | RelayError
+Message = Setup | Prompt | Interrupted | Digit | RelayError
 
 
 def parse_message(raw: str) -> Message | None:
-    """None means ignore it. The setup message holds the caller's number, so it is ignored."""
+    """None means ignore it."""
     try:
         data = json.loads(raw)
     except (ValueError, RecursionError):
@@ -46,6 +53,9 @@ def parse_message(raw: str) -> Message | None:
     if not isinstance(data, dict):
         return None
     match data.get("type"):
+        case "setup":
+            caller = data.get("from")
+            return Setup(caller if isinstance(caller, str) else "")
         case "prompt":
             text = data.get("voicePrompt")
             if data.get("last") is True and isinstance(text, str) and text.strip():

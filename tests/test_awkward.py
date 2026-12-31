@@ -170,7 +170,7 @@ async def one_call(store: Checked, chance: random.Random) -> None:
     clock = store.clock
     clock.now = 0.0
     twilio = store.twilio = Twilio(clock)
-    call = Call(twilio, Session(store), Words(), clock, estimate, tick=60)  # type: ignore[arg-type]
+    call = Call(twilio, Session(store), Words(), clock, estimate, 60, "key")  # type: ignore[arg-type]
     running = asyncio.create_task(call.run())
     await settle(twilio)
     for _ in range(chance.randint(3, 14)):

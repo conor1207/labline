@@ -48,11 +48,11 @@ def test_key_is_not_in_repr(tmp_path: Path) -> None:
     assert "abc123" not in repr(load_settings(env_file(tmp_path, "GEMINI_API_KEY=abc123\n")))
 
 
-SERVER = "GEMINI_API_KEY=g\nTWILIO_AUTH_TOKEN=secret-token\nPUBLIC_HOST=https://x.ngrok.app/\n"
+SERVER = "GEMINI_API_KEY=g\nTWILIO_AUTH_TOKEN=secret-token\nPUBLIC_HOST=https://x.ngrok.app/\nPHONE_HASH_KEY=hash-key\n"
 
 
 def test_server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("TWILIO_AUTH_TOKEN", "PUBLIC_HOST", "DATABASE_PATH"):
+    for name in ("TWILIO_AUTH_TOKEN", "PUBLIC_HOST", "DATABASE_PATH", "PHONE_HASH_KEY"):
         monkeypatch.delenv(name, raising=False)
     settings = load_server_settings(env_file(tmp_path, SERVER))
     assert settings.public_host == "x.ngrok.app"
@@ -87,3 +87,21 @@ def test_bad_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str) 
     monkeypatch.delenv("MAX_CALLS_PER_DAY", raising=False)
     with pytest.raises(ConfigError, match="MAX_CALLS_PER_DAY"):
         load_server_settings(env_file(tmp_path, SERVER + f"MAX_CALLS_PER_DAY={value}\n"))
+
+
+def test_hosting_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HOST", "PORT", "TRUST_PROXY", "PHONE_NUMBER", "PHONE_HASH_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    settings = load_server_settings(env_file(tmp_path, SERVER))
+    assert (settings.host, settings.port, settings.trust_proxy) == ("127.0.0.1", 8000, False)
+    assert settings.phone_number == "" and "hash-key" not in repr(settings)
+    text = SERVER + "HOST=0.0.0.0\nPORT=9000\nTRUST_PROXY=1\nPHONE_NUMBER=+1 555\n"
+    settings = load_server_settings(env_file(tmp_path, text))
+    assert (settings.host, settings.port, settings.trust_proxy) == ("0.0.0.0", 9000, True)
+    assert settings.phone_number == "+1 555"
+
+
+def test_empty_hash_key_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PHONE_HASH_KEY", raising=False)
+    with pytest.raises(ConfigError, match="PHONE_HASH_KEY"):
+        load_server_settings(env_file(tmp_path, SERVER.replace("PHONE_HASH_KEY=hash-key\n", "")))

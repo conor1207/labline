@@ -19,11 +19,13 @@ from labline import gemini
 from labline.checks import QUANTITIES
 from labline.config import ConfigError, ServerSettings, load_server_settings
 from labline.interpreter import Interpreter
+from labline.linking import phone_hash
 from labline.relay import (
     Digit,
     Interrupted,
     Prompt,
     RelayError,
+    Setup,
     busy_twiml,
     end_message,
     heard_all,
@@ -68,7 +70,9 @@ class Call:
         clock: Clock,
         speaking: Speaking,
         tick: float,
+        hash_key: str,
     ) -> None:
+        self._hash_key = hash_key
         self._websocket = websocket
         self._session = session
         self._interpreter = interpreter
@@ -105,7 +109,10 @@ class Call:
             if data["type"] == "websocket.disconnect":
                 return
             message = parse_message(data.get("text") or "")
-            if isinstance(message, RelayError):
+            if isinstance(message, Setup):
+                # Hashed at once. The number goes no further than this line.
+                self._session.caller_identified(phone_hash(message.caller, self._hash_key))
+            elif isinstance(message, RelayError):
                 # Only the start: what follows a colon can quote our message back.
                 log.warning("Twilio reported an error: %s", message.description.split(":")[0])
             elif message is not None:
@@ -271,7 +278,8 @@ def create_app(
         try:
             await websocket.accept()
             session = Session(store)
-            await Call(websocket, session, interpreter, clock, speaking, tick).run()
+            key = settings.phone_hash_key
+            await Call(websocket, session, interpreter, clock, speaking, tick, key).run()
         finally:
             open_calls -= 1
 

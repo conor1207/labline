@@ -17,6 +17,7 @@ from labline.config import ServerSettings
 from labline.interpreter import InterpreterError, Log, ReadingFields, Request, Simple
 from labline.main import create_app, main
 from labline.relay import speaking_seconds
+from labline.store import Store
 
 TOKEN = "secret-token"
 WS = "wss://h.app/ws"
@@ -58,11 +59,13 @@ class Server:
         self,
         path: Path,
         speaking: Callable[[str], float] = lambda _: 0.3,
-        **limits: int,
+        **limits: Any,
     ) -> None:
         self.db = path
         self.clock = Clock()
-        settings = ServerSettings("key", "model", TOKEN, "h.app", str(path), **limits)
+        settings = ServerSettings(
+            "key", "model", TOKEN, "h.app", str(path), phone_hash_key="k", **limits
+        )
         app = create_app(settings, Phone(), clock=self.clock, speaking=speaking, tick=0.01)
         self.client = TestClient(app)
 
@@ -488,3 +491,20 @@ def test_interrupt_from_an_earlier_reply_does_not_count(tmp_path: Path) -> None:
         server.say(ws, "yes", after=30)
         assert server.heard(ws).startswith("Fifteen")
         assert server.rows() == []
+
+
+def test_link_over_the_phone(server: Server, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="labline")
+    store = Store(str(server.db))
+    code = store.new_link_code("browser")
+    with server.call() as ws:
+        ws.send_json({"type": "setup", "from": "+447700900123"})
+        key(ws, f"{code}#")
+        assert server.heard(ws).startswith("Your phone is linked.")
+    with server.call() as ws:
+        ws.send_json({"type": "setup", "from": "+447700900123"})
+        server.say(ws, "done")
+        assert "on your linked page" in server.heard(ws)
+    assert len(store.linked_runs("browser")) == 2
+    database = "\n".join(sqlite3.connect(server.db).iterdump())
+    assert "7700900123" not in database + caplog.text and code not in caplog.text

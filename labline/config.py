@@ -27,6 +27,11 @@ class ServerSettings(Settings):
     database_path: str = "labline.db"
     max_concurrent_calls: int = 5
     max_calls_per_day: int = 100
+    phone_hash_key: str = field(default="", repr=False)
+    phone_number: str = ""  # shown on the web page
+    host: str = "127.0.0.1"
+    port: int = 8000
+    trust_proxy: bool = False  # only behind a proxy that sets X-Real-IP
 
 
 def _read(env_file: str) -> dict[str, str]:
@@ -68,4 +73,9 @@ def load_server_settings(env_file: str = ".env") -> ServerSettings:
         database_path=values.get("DATABASE_PATH") or "labline.db",
         max_concurrent_calls=_count(values, "MAX_CONCURRENT_CALLS", 5),
         max_calls_per_day=_count(values, "MAX_CALLS_PER_DAY", 100),
+        phone_hash_key=_required(values, "PHONE_HASH_KEY"),
+        phone_number=values.get("PHONE_NUMBER", ""),
+        host=values.get("HOST") or "127.0.0.1",
+        port=_count(values, "PORT", 8000),
+        trust_proxy=values.get("TRUST_PROXY") == "1",
     )

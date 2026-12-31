@@ -25,6 +25,7 @@ from labline.interpreter import (
     is_value,
     normalise,
 )
+from labline.linking import spoken_link_code
 from labline.store import EntryMethod, NewReading, Store
 
 log = logging.getLogger("labline")
@@ -44,6 +45,15 @@ TYPE_IT = "Type the value, using star for the point, then hash."
 NOT_A_NUMBER = "That wasn't a number. Type it again, then hash."
 OFFER_KEYPAD = "You can also press 2 and type it."
 _MAX_TYPED = 20  # longer than any value we accept
+
+LINKED = "Your phone is linked. New readings will appear on your page."
+BAD_CODE = "That link code didn't work. Check the page and try again."
+NO_MORE_CODES = "I can't link this call. Please ring again."
+HIDDEN_NUMBER = "I can't link a hidden number. You'll get a run code at the end."
+UNLINKED = "This phone is no longer linked."
+SHORT_CODE = "I need all six digits of the link code."
+_UNLINK = {"unlink", "unlink this phone", "unlink my phone"}
+_LINK_TRIES = 3
 
 _GAP = r"[\s.,!?;:]*"
 # "Correct" can start an instruction ("correct the mass to..."), so it only counts
@@ -171,6 +181,10 @@ class Session:
         # caller may have argued with, so it is spoken again first.
         self._reread = False
         self._typed = ""
+        # A hash of the caller's number, never the number. None if it is hidden.
+        self._phone: str | None = None
+        self._link_typed = ""
+        self._bad_codes = 0
         # Times the waiting value has gone wrong. At two we offer the keypad.
         self._failures = 0
         # One turn at a time: a slow model reply must not act on a later turn's reading.
@@ -194,6 +208,12 @@ class Session:
             self._store.end_run(self.run_id)
         except sqlite3.Error as error:  # the goodbye matters more than the end time
             log.error("Could not end the run (%s)", type(error).__name__)
+
+    def caller_identified(self, phone: str | None) -> None:
+        """Puts this run on the caller's page, if their phone is linked."""
+        self._phone = phone
+        if phone:
+            self._store.attach(self.run_id, phone)
 
     def require_reread(self) -> None:
         """The next yes repeats the read-back, because it may not be answering it."""
@@ -387,10 +407,17 @@ class Session:
         else:
             summary = "You didn't log any readings."
         self.hang_up()
-        return Reply(
-            f"{prefix}{summary} Your run code is {speech.say_code(self.code)}. "
-            "Enter it on the Lab Line page to see your log.",
-            end=True,
+        return Reply(f"{prefix}{summary} {self._where_to_look()}", end=True)
+
+    def _where_to_look(self) -> str:
+        try:
+            if self._store.visible_on_a_page(self.run_id):
+                return "Your readings are on your linked page."
+        except sqlite3.Error as error:  # a run code is better than nothing
+            log.error("Could not check the link (%s)", type(error).__name__)
+        return (
+            f"Your run code is {speech.say_code(self.code)}. "
+            "Enter it on the Lab Line page to see your log."
         )
 
     def _last_saved(self, request: Query) -> str:
@@ -420,6 +447,9 @@ class Session:
         """One key. An empty reply means there is nothing to say."""
         if self.state is State.KEYPAD:
             return self._type(digit)
+        if self.state is State.READY:
+            return self._type_link(digit)
+        self._link_typed = ""
         if self.state is State.CONFIRMING and digit == "1":
             return self._plain_yes()
         if digit == "2" and self._pending:
@@ -433,6 +463,38 @@ class Session:
                 self._typed = ""
                 return Reply(TYPE_IT)
         return Reply("")
+
+    # --- linking ---
+
+    def _type_link(self, digit: str) -> Reply:
+        """With nothing waiting, six digits and a hash are a link code."""
+        if digit != "#":
+            self._link_typed = f"{self._link_typed}{digit}"[-7:] if digit in "0123456789" else ""
+            return Reply("")
+        code, self._link_typed = self._link_typed, ""
+        return self._ready(self._link(code)) if len(code) == 6 else Reply("")
+
+    def _link(self, code: str) -> str:
+        if self._phone is None:
+            return HIDDEN_NUMBER
+        if self._bad_codes >= _LINK_TRIES:
+            return NO_MORE_CODES
+        if not self._store.link(code, self._phone):
+            self._bad_codes += 1
+            return BAD_CODE
+        self._store.attach(self.run_id, self._phone)
+        return LINKED
+
+    def _link_request(self, transcript: str) -> Reply | None:
+        """Linking and unlinking by voice. Handled here, so the model never sees a code."""
+        if normalise(transcript) in _UNLINK:
+            if self._phone:
+                self._store.unlink_phone(self._phone)
+            return self._answer(UNLINKED)
+        code = spoken_link_code(transcript)
+        if code is None:
+            return None
+        return self._answer(self._link(code) if code else SHORT_CODE)
 
     def _can_type(self) -> bool:
         """Whether key 2 would open the keypad: one reading, ready or missing its value."""
@@ -607,6 +669,10 @@ async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> 
         return Reply("", end=True)
     if session.state is State.KEYPAD:
         session._leave_keypad()
+    session._link_typed = ""
+    linking = session._link_request(transcript)
+    if linking:
+        return linking
 
     letter = session._unit_letter(transcript)
     if letter:

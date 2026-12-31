@@ -8,6 +8,7 @@ from labline.relay import (
     Interrupted,
     Prompt,
     RelayError,
+    Setup,
     busy_twiml,
     end_message,
     heard_all,
@@ -39,7 +40,6 @@ def test_interrupt_and_error() -> None:
         message(type="prompt", voicePrompt="  ", last=True),
         message(type="prompt", voicePrompt=5, last=True),
         message(type="prompt", last=True),
-        message(type="setup", sessionId="x", **{"from": "+440000000000"}),
         message(type="something new"),
         message(voicePrompt="x"),
         "[]",
@@ -108,3 +108,10 @@ def test_busy_twiml() -> None:
     root = ET.fromstring(busy_twiml("Please call <later>."))
     assert [child.tag for child in root] == ["Say", "Hangup"]
     assert root[0].text == "Please call <later>."
+
+
+def test_setup_gives_the_caller() -> None:
+    raw = message(type="setup", sessionId="x", **{"from": "+447700900123"})
+    assert parse_message(raw) == Setup("+447700900123")
+    assert parse_message(message(type="setup")) == Setup("")
+    assert "7700900123" not in repr(parse_message(raw))
