@@ -6,9 +6,10 @@ Read [DESIGN.md](DESIGN.md) fully before writing code. It holds the rules, scope
 - Write the test first for numbers, units, confirmation and saving.
 - The language model never decides what gets saved.
 - Values are `Decimal`, stored as text. Never float.
+- `Session._save` is the only place readings are saved, and only after `split_yes` recognises a yes.
 - Never print, log or commit secrets.
 
-## Commands (available from Milestone 1, Task 1)
+## Commands
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
