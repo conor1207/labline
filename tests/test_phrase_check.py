@@ -129,3 +129,20 @@ def test_main_needs_a_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match=r"\.env"):
         main([])
+
+
+def test_invalid_output_is_never_correct() -> None:
+    phrases = [Phrase("pizza", request(intent="unclear"))]
+    report = asyncio.run(run(Scripted([InterpreterError("bad")]), phrases, delay=0))
+    assert (report.correct, report.answered) == (0, 1)
+    assert not report.passed
+
+
+@pytest.mark.parametrize(("status", "asked"), [(400, 1), (403, 1), (404, 1), (429, 3), (None, 3)])
+def test_stops_early_only_when_retrying_cannot_help(status: int | None, asked: int) -> None:
+    error = InterpreterUnavailable("x", status)
+    interpreter = Scripted([error, error, error])
+    phrases = [Phrase(str(i), A15) for i in range(3)]
+    report = asyncio.run(run(interpreter, phrases, delay=0))
+    assert 3 - len(interpreter.answers) == asked
+    assert report.not_run == 3 and not report.passed

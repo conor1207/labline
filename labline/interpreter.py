@@ -64,6 +64,10 @@ class InterpreterError(Exception):
 class InterpreterUnavailable(InterpreterError):
     """No answer at all: network or API trouble, a rate limit or a timeout."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # the HTTP status, if the API sent one
+
 
 def parse_request(raw: str) -> Request:
     try:

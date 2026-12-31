@@ -202,3 +202,12 @@ def test_schema_uses_only_supported_keywords() -> None:
             check(node["items"])
 
     check(gemini.SCHEMA)
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 429])
+def test_the_status_number_is_reported(status: int) -> None:
+    error = errors.APIError(status, {"error": {"message": "secret detail"}})
+    with pytest.raises(InterpreterUnavailable) as caught:
+        interpret(Fake(error, error))
+    assert caught.value.status == status
+    assert str(caught.value) == f"no answer (APIError {status})"

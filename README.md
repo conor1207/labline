@@ -54,7 +54,9 @@ No, fifteen point two.
 Yes. That's everything.
 ```
 
-On the free tier, Google may limit how fast and how often you can call it. The phrase test waits 4 seconds between phrases; use `--delay 8` if phrases are reported as "not run".
+On the free tier, Google may limit how fast and how often you can call it. The phrase test waits 4 seconds between phrases; use `--delay 8` if phrases are reported as "not run" with status 429, which can also mean the day's limit is used up.
+
+If you see status 400 or 403, check the key in `.env`. For 404, check `GEMINI_MODEL`.
 
 ## Tests
 

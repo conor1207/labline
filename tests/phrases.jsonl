@@ -33,7 +33,7 @@
 {"say": "Scrap that last one.", "expect": {"intent": "undo"}}
 {"say": "Undo that.", "expect": {"intent": "undo"}}
 {"say": "What was the last mass for A?", "expect": {"intent": "query", "sample": "A", "quantity": "mass"}}
-{"say": "What did I say last?", "expect": {"intent": "query"}}
+{"say": "What was my last reading?", "expect": {"intent": "query"}}
 {"say": "Note: the crucible is cracked.", "expect": {"intent": "note", "text": "the crucible is cracked"}}
 {"say": "Make a note that the balance was recalibrated.", "expect": {"intent": "note", "text": "the balance was recalibrated"}}
 {"say": "Say that again.", "expect": {"intent": "repeat"}}
@@ -46,3 +46,5 @@
 {"say": "Can you order me a pizza?", "expect": {"intent": "unclear"}}
 {"say": "Hang on, pass me that beaker.", "expect": {"intent": "unclear"}}
 {"say": "Mm-hmm, shhh, what, the, door.", "expect": {"intent": "unclear"}}
+{"say": "B.", "expect": {"intent": "correct", "sample": "B"}}
+{"say": "Mass.", "expect": {"intent": "correct", "quantity": "mass"}}

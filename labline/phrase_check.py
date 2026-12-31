@@ -34,6 +34,8 @@ from labline.interpreter import (
 
 PHRASES_FILE = Path(__file__).parent.parent / "tests" / "phrases.jsonl"
 TARGET = 0.95
+# A bad request, key or model name: every other phrase would fail the same way.
+HOPELESS = {400, 401, 403, 404}
 
 
 @dataclass(frozen=True)
@@ -154,19 +156,24 @@ async def run(interpreter: Interpreter, phrases: list[Phrase], delay: float) -> 
         if number:
             await asyncio.sleep(delay)  # stay inside the free tier's rate limit
         started = time.perf_counter()
+        invalid = False
         try:
             actual = await interpreter.interpret(phrase.say)
         except InterpreterUnavailable as error:
             report.not_run += 1
             report.failures.append(f"NOT RUN {phrase.say!r}: {error}")
+            if error.status in HOPELESS:
+                report.not_run += len(phrases) - number - 1
+                report.failures.append("Stopped: check the key and model name in .env.")
+                break
             continue
         except InterpreterError as error:
             # The session would say "Sorry", which is safe but still a miss.
-            actual = parse_request('{"intent": "unclear"}')
+            actual, invalid = parse_request('{"intent": "unclear"}'), True
             report.failures.append(f"INVALID {phrase.say!r}: {error}")
         report.seconds.append(time.perf_counter() - started)
         report.answered += 1
-        if matches(phrase.expect, actual):
+        if not invalid and matches(phrase.expect, actual):
             report.correct += 1
             continue
         report.wrong_numbers += wrong_number(phrase.expect, actual)

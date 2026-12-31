@@ -101,6 +101,9 @@ def test_no_jump(quantity: str, value: str, unit: str, previous: str) -> None:
     ("spoken", "unit"),
     [
         ("grams", "g"),
+        ("grammes", "g"),
+        ("kilo", "kg"),
+        ("kilos", "kg"),
         ("G", "g"),
         ("degrees Celsius", "°C"),
         ("celsius", "°C"),

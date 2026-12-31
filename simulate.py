@@ -1,7 +1,8 @@
 """Talk to Lab Line by typing, with no phone, key or account.
 
 With --gemini it understands ordinary sentences, using the key in .env. Without it,
-it knows only the phrases in PHRASES. Either way you can also type a structured request as JSON, for example:
+it knows only the phrases in PHRASES.
+Either way you can also type a structured request as JSON, for example:
 {"intent": "log", "readings": [{"sample": "A", "quantity": "mass", "value": "15", "unit": "g"}]}
 """
 

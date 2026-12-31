@@ -77,6 +77,7 @@ _SYMBOLS = {_nfkc(unit): unit for q in QUANTITIES.values() for unit in q.units} 
 _UNIT_ALIASES = {
     "celsius": "°C", "degree c": "°C", "degrees c": "°C", "centigrade": "°C",
     "degrees centigrade": "°C", "kelvins": "K", "degrees kelvin": "K",
+    "grammes": "g", "kilo": "kg", "kilos": "kg",
     "millibars": "mbar", "bars": "bar",
     "kiloohm": "kilohm", "kiloohms": "kilohm", "megaohm": "megohm", "megaohms": "megohm",
     "sec": "s", "secs": "s", "mins": "min", "hr": "h", "hrs": "h",
