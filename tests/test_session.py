@@ -663,3 +663,149 @@ def test_lone_letter_elsewhere_is_left_to_the_model(session: Session) -> None:
     say(session, "x", log(fields("80", None, "temperature", "°C")))
     reply = say(session, "C", correct(sample="C"))
     assert "sample C" in reply.text
+
+
+def press(session: Session, keys: str) -> Reply:
+    reply = Reply("")
+    for key in keys:
+        reply = session.press(key)
+    return reply
+
+
+OFFER = "You can also press 2 and type it."
+TYPE = "Type the value, using star for the point, then hash."
+
+
+def test_key_1_is_yes(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    assert press(session, "1").text == "Saved. Next?"
+    assert saved(store, session) == ["A mass 15 g"]
+
+
+def test_typed_value_is_read_back_then_saved(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    assert press(session, "2").text == TYPE
+    assert session.state is State.KEYPAD
+    assert press(session, "15*2").text == ""
+    reply = press(session, "#")
+    assert reply.text == (
+        "Fifteen point two, one five point two, grams. Mass, sample A. Is that right?"
+    )
+    assert store.readings(session.run_id) == []
+    say(session, "yes")
+    reading = store.readings(session.run_id)[0]
+    assert (str(reading.value), reading.entry_method, reading.heard) == (
+        "15.2",
+        "keypad",
+        "keypad: 15.2",
+    )
+
+
+@pytest.mark.parametrize(
+    ("keys", "words"), [("0*05", "Zero point zero five"), ("*5", "Zero point five")]
+)
+def test_typed_decimals(session: Session, keys: str, words: str) -> None:
+    say(session, "x", MASS_15)
+    assert press(session, f"2{keys}#").text.startswith(words)
+
+
+@pytest.mark.parametrize("keys", ["", "1*2*3", "12345678901", "5*", "1" * 40])
+def test_bad_entry_asks_again(store: Store, session: Session, keys: str) -> None:
+    say(session, "x", MASS_15)
+    reply = press(session, f"2{keys}#")
+    assert reply.text == "That wasn't a number. Type it again, then hash."
+    assert session.state is State.KEYPAD
+    assert press(session, "7#").text.startswith("Seven,")
+    assert store.readings(session.run_id) == []
+
+
+def test_keys_do_nothing_when_nothing_is_waiting(store: Store, session: Session) -> None:
+    for key in "12#*5":
+        assert session.press(key).text == ""
+    assert session.state is State.READY
+
+
+def test_speaking_leaves_the_keypad(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    press(session, "25")
+    assert say(session, "yes").text == A15
+    assert session.state is State.CONFIRMING
+    assert store.readings(session.run_id) == []
+
+
+def test_spoken_correction_after_typing_counts_as_voice(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    press(session, "216#")
+    say(session, "x", correct(value="17"))
+    say(session, "yes")
+    assert store.readings(session.run_id)[0].entry_method == "voice"
+
+
+def test_keypad_for_a_refused_value(store: Store, session: Session) -> None:
+    say(session, "x", log(fields("-300", "A", "temperature", "°C")))
+    assert press(session, "2").text == TYPE
+    assert press(session, "80#").text.startswith("Eighty, eight zero, degrees Celsius.")
+    say(session, "yes")
+    assert saved(store, session) == ["A temperature 80 °C"]
+
+
+def test_speaking_leaves_the_keypad_for_a_refused_value(store: Store, session: Session) -> None:
+    say(session, "x", log(fields("-300", "A", "temperature", "°C")))
+    press(session, "2")
+    assert say(session, "um").text == f"{SORRY} {OFFER}"
+    assert session.state is State.NEED_DETAIL
+    assert store.readings(session.run_id) == []
+
+
+def test_keypad_is_for_one_reading_only(session: Session) -> None:
+    say(session, "x", THREE)
+    assert press(session, "2").text == "Say which one is wrong, and its new value."
+    assert session.state is State.CONFIRMING
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        [("No", None), ("x", correct(value="16"))],
+        [("x", correct(value="16")), ("x", correct(value="17"))],
+        [("mumble", None), ("mumble", None)],
+    ],
+)
+def test_keypad_is_offered_after_two_failures(
+    session: Session, turns: list[tuple[str, Request | None]]
+) -> None:
+    say(session, "x", MASS_15)
+    first = say(session, *turns[0])
+    assert OFFER not in first.text
+    assert say(session, *turns[1]).text.endswith(OFFER)
+
+
+def test_failures_reset_for_the_next_reading(session: Session) -> None:
+    say(session, "x", MASS_15)
+    say(session, "mumble", None)
+    say(session, "mumble", None)
+    say(session, "yes")
+    say(session, "yes")
+    assert OFFER not in say(session, "x", MASS_15).text
+
+
+def test_a_warning_must_be_heard(session: Session) -> None:
+    say(session, "x", MASS_15)
+    say(session, "yes")
+    reply = say(session, "x", MASS_50)
+    assert reply.must_hear.endswith("your last reading of fifteen.")
+
+
+def test_close_now(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    say(session, "yes")
+    say(session, "x", MASS_50)
+    reply = session.close_now("I'll end the call now.")
+    assert reply.end
+    assert reply.text.startswith(
+        "I'll end the call now. I didn't save the unfinished one. "
+        "You logged one reading, with none flagged. Your run code is four one seven"
+    )
+    assert saved(store, session) == ["A mass 15 g"]
+    assert session.ended and store.ended_at(session.run_id) is not None
+    assert session.close_now("x") == Reply("", end=True)

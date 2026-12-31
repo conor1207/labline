@@ -10,7 +10,8 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 # A plain number as text. Rules out NaN, exponents and absurd lengths.
-Value = Annotated[str, Field(pattern=r"^-?[0-9]{1,9}(\.[0-9]{1,6})?$")]
+_VALUE_PATTERN = r"^-?[0-9]{1,9}(\.[0-9]{1,6})?$"
+Value = Annotated[str, Field(pattern=_VALUE_PATTERN)]
 Name = Annotated[str, Field(min_length=1, max_length=40)]
 
 
@@ -79,6 +80,10 @@ def parse_request(raw: str) -> Request:
 
 class Interpreter(Protocol):
     async def interpret(self, transcript: str) -> Request: ...
+
+
+def is_value(text: str) -> bool:
+    return re.fullmatch(_VALUE_PATTERN[1:-1], text) is not None
 
 
 def normalise(text: str) -> str:

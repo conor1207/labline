@@ -21,9 +21,10 @@ from labline.interpreter import (
     Query,
     ReadingFields,
     Request,
+    is_value,
     normalise,
 )
-from labline.store import NewReading, Store
+from labline.store import EntryMethod, NewReading, Store
 
 GREETING = (
     'Lab Line, an AI logging assistant. Tell me a reading, like "sample A, temperature, '
@@ -35,6 +36,11 @@ HELP = (
     'Tell me a sample, a quantity, a value and a unit. You can also say "undo", '
     '"note", or "that\'s everything".'
 )
+
+TYPE_IT = "Type the value, using star for the point, then hash."
+NOT_A_NUMBER = "That wasn't a number. Type it again, then hash."
+OFFER_KEYPAD = "You can also press 2 and type it."
+_MAX_TYPED = 20  # longer than any value we accept
 
 _GAP = r"[\s.,!?;:]*"
 # "Correct" can start an instruction ("correct the mass to..."), so it only counts
@@ -84,6 +90,7 @@ class State(Enum):
     READY = auto()
     NEED_DETAIL = auto()
     CONFIRMING = auto()
+    KEYPAD = auto()
     ENDED = auto()
 
 
@@ -111,6 +118,7 @@ class _Draft:
     unit: str | None = None
     warnings: tuple[str, ...] = ()
     heard: list[str] = field(default_factory=list)
+    entry_method: EntryMethod = "voice"
 
     def complete(self) -> tuple[str, str, Decimal, str]:
         assert self.sample and self.quantity and self.unit and self.value is not None
@@ -159,6 +167,9 @@ class Session:
         # True after any other turn while confirming. A yes then answers a read-back the
         # caller may have argued with, so it is spoken again first.
         self._reread = False
+        self._typed = ""
+        # Times the waiting value has gone wrong. At two we offer the keypad.
+        self._failures = 0
         # One turn at a time: a slow model reply must not act on a later turn's reading.
         self.lock = asyncio.Lock()
         self._last_sample: str | None = None
@@ -191,7 +202,8 @@ class Session:
             sample, quantity, value, unit = draft.complete()
             flag = " ".join(draft.warnings) or None
             heard = " / ".join(draft.heard)
-            readings.append(NewReading(sample, quantity, value, unit, flag, heard, "voice"))
+            method = draft.entry_method
+            readings.append(NewReading(sample, quantity, value, unit, flag, heard, method))
         try:
             self._store.save_readings(self.run_id, readings)
         except sqlite3.Error:
@@ -208,6 +220,7 @@ class Session:
 
     def _plain_no(self) -> Reply:
         self._disputed = True
+        self._failures += 1
         return Reply(WHICH_PART)
 
     def _yes_and(self, request: Request, words: str, heard: str, unsettled: bool) -> Reply:
@@ -267,7 +280,7 @@ class Session:
             case "finish":
                 return self._finish()
             case "unclear":
-                return Reply(SORRY)
+                return self._sorry()
 
     # --- one method per kind of request ---
 
@@ -348,6 +361,16 @@ class Session:
         if self.state is State.CONFIRMING:
             one = len(self._pending) == 1
             return self._ask("That one isn't saved yet." if one else "Those aren't saved yet.")
+        return self._goodbye()
+
+    def close_now(self, reason: str) -> Reply:
+        """Ends the call from our side. Anything not confirmed is dropped."""
+        if self.ended:
+            return Reply("", end=True)
+        reply = self._goodbye()
+        return replace(reply, text=f"{reason} {reply.text}")
+
+    def _goodbye(self) -> Reply:
         prefix = "I didn't save the unfinished one. " if self._pending else ""
         readings = self._store.readings(self.run_id)
         if readings:
@@ -385,11 +408,70 @@ class Session:
             return letter
         return None
 
+    # --- keypad ---
+
+    def press(self, digit: str) -> Reply:
+        """One key. An empty reply means there is nothing to say."""
+        if self.state is State.KEYPAD:
+            return self._type(digit)
+        if self.state is State.CONFIRMING and digit == "1":
+            return self._plain_yes()
+        if digit == "2" and self._pending:
+            if len(self._pending) > 1:
+                if self.state is not State.CONFIRMING:
+                    return Reply("")
+                self._disputed = True
+                return Reply("Say which one is wrong, and its new value.")
+            draft = self._pending[0]
+            if self.state is State.CONFIRMING or (
+                draft.sample and draft.quantity and draft.value is None
+            ):  # fmt: skip
+                self.state = State.KEYPAD
+                self._typed = ""
+                return Reply(TYPE_IT)
+        return Reply("")
+
+    def _type(self, digit: str) -> Reply:
+        if digit != "#":
+            if digit in "0123456789*" and len(self._typed) <= _MAX_TYPED:
+                self._typed += digit
+            return Reply("")
+        text = self._typed.replace("*", ".")
+        self._typed = ""
+        if text.startswith("."):
+            text = f"0{text}"
+        if not is_value(text):
+            return Reply(NOT_A_NUMBER)
+        draft = self._pending[0]
+        draft.value = Decimal(text)
+        draft.entry_method = "keypad"
+        draft.heard = [f"keypad: {text}"]
+        return self._advance()
+
+    def _leave_keypad(self) -> None:
+        """The caller spoke instead. Whatever was waiting has to be heard again."""
+        complete = all(
+            None not in (d.sample, d.quantity, d.value, d.unit) for d in self._pending
+        )  # fmt: skip
+        self.state = State.CONFIRMING if complete else State.NEED_DETAIL
+        self._typed = ""
+        self._reread = True
+
+    def _offer(self) -> str:
+        offer = self._failures >= 2 and len(self._pending) == 1
+        return f" {OFFER_KEYPAD}" if offer else ""
+
+    def _sorry(self) -> Reply:
+        if self._pending:
+            self._failures += 1
+        return Reply(f"{SORRY}{self._offer()}")
+
     # --- pending readings ---
 
     def _clear(self) -> None:
         self._pending = []
         self._disputed = self._reread = False
+        self._failures = 0
         self.state = State.READY
 
     def _open_draft(self) -> _Draft:
@@ -402,7 +484,10 @@ class Session:
         problems = []
         draft.heard.append(heard)
         if request.value is not None:
+            if draft.value is not None and draft.value != Decimal(request.value):
+                self._failures += 1
             draft.value = Decimal(request.value)
+            draft.entry_method = "voice"
         if request.sample is not None:
             draft.sample = _clean_sample(request.sample)
         if request.quantity is not None and _named_quantity(request) is None:
@@ -456,7 +541,8 @@ class Session:
         )
         if result.error:
             draft.value = None
-            return f"{result.error} What's the value?"
+            self._failures += 1
+            return f"{result.error} What's the value?{self._offer()}"
         draft.warnings = result.warnings
         return None
 
@@ -488,7 +574,10 @@ class Session:
         *earlier, last = self._pending
         _, _, value, unit = last.complete()
         heard = [prefix, *(draft.read_back() for draft in earlier)]
-        heard.append(speech.capitalise(speech.say_value(value, unit)))
+        # A flagged value isn't heard until the reason for the flag is.
+        value_words = speech.capitalise(speech.say_value(value, unit))
+        heard.append(last.read_back() if last.warnings else value_words)
+        text = f"{text}{self._offer()}"
         return Reply(text, must_hear=" ".join(filter(None, heard)))
 
 
@@ -505,6 +594,8 @@ async def take_turn(session: Session, interpreter: Interpreter, transcript: str)
 async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
     if session.state is State.ENDED:
         return Reply("", end=True)
+    if session.state is State.KEYPAD:
+        session._leave_keypad()
 
     letter = session._unit_letter(transcript)
     if letter:
@@ -526,7 +617,7 @@ async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> 
     try:
         request = await interpreter.interpret(words)
     except InterpreterError:
-        return Reply(SORRY)
+        return session._sorry()
     if session.ended:  # the caller hung up while we were waiting
         return Reply("", end=True)
     if said_yes:
