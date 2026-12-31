@@ -33,7 +33,8 @@ def test_all_fields_round_trip(store: Store) -> None:
     new = NewReading("B", "mass", Decimal("5"), "kg", "too big", "five kilos", "keypad")
     store.save_readings(run_id, [new])
     saved = store.readings(run_id)[0]
-    assert (saved.sample, saved.quantity, saved.value, saved.unit) == ("B", "mass", Decimal(5), "kg")
+    assert (saved.sample, saved.quantity, saved.unit) == ("B", "mass", "kg")
+    assert saved.value == Decimal(5)
     assert (saved.flag_reason, saved.heard, saved.entry_method) == (
         "too big",
         "five kilos",

@@ -103,6 +103,19 @@ def quantity_for_unit(unit: str) -> str:
     return next(name for name, quantity in QUANTITIES.items() if unit in quantity.units)
 
 
+def _either(names: list[str]) -> str:
+    return f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def say_quantities() -> str:
+    return f"I can log {_either(list(QUANTITIES))}."
+
+
+def say_units(quantity: str) -> str:
+    names = [UNIT_NAMES[unit][1] for unit in QUANTITIES[quantity].units]
+    return f"I can log {quantity} in {_either(names)}."
+
+
 def _to_base(value: Decimal, unit: str, quantity: Quantity) -> Decimal:
     offset = _KELVIN_OFFSET if unit == "°C" else Decimal(0)
     return value * quantity.units[unit] + offset
@@ -124,9 +137,7 @@ def check(quantity: str, value: Decimal, unit: str, previous: Decimal | None) ->
     """previous is the last saved value for the same sample, quantity and unit."""
     rules = QUANTITIES[quantity]
     if unit not in rules.units:
-        names = [UNIT_NAMES[u][1] for u in rules.units]
-        allowed = f"{', '.join(names[:-1])} or {names[-1]}"
-        return CheckResult(f"I can log {quantity} in {allowed}.", ())
+        return CheckResult(say_units(quantity), ())
 
     base = _to_base(value, unit, rules)
     if base < rules.hard_low or (base == rules.hard_low and not rules.zero_allowed):
