@@ -62,10 +62,11 @@ If you see status 400 or 403, check the key in `.env`. For 404, check `GEMINI_MO
 
 You need an upgraded Twilio account with the AI/ML terms accepted, a voice number and [ngrok](https://ngrok.com/download).
 
-1. Run `ngrok config add-authtoken <your token>` once, then `ngrok http 8000`.
-2. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, and `TWILIO_AUTH_TOKEN` from the Twilio Console.
-3. Start the server with `.venv\Scripts\python -m labline.main`.
-4. Set the number's "A call comes in" to `https://<public host>/twiml`, method POST.
+1. Run `.venv\Scripts\python -m pip install -e ".[dev]"` to get anything new.
+2. Run `ngrok config add-authtoken <your token>` once, then `ngrok http 8000`.
+3. In `.env`, set `PUBLIC_HOST` to the host ngrok shows, and `TWILIO_AUTH_TOKEN` from the Twilio Console.
+4. Start the server with `.venv\Scripts\python -m labline.main`.
+5. Set the number's "A call comes in" to `https://<public host>/twiml`, method POST.
 
 ## Tests
 

@@ -62,6 +62,8 @@ class Call:
         self._inbox: Inbox = asyncio.Queue()
         # A prompt that arrived before this moment can't be answering the last read-back.
         self._heard_by = 0.0
+        # When Twilio should finish speaking everything sent so far.
+        self._playing_until = 0.0
 
     async def run(self) -> None:
         worker = asyncio.create_task(self._work())
@@ -81,8 +83,11 @@ class Call:
                 return
             message = parse_message(data.get("text") or "")
             if isinstance(message, RelayError):
-                log.warning("Twilio reported an error: %s", message.description)
+                # Only the start: what follows a colon can quote our message back.
+                log.warning("Twilio reported an error: %s", message.description.split(":")[0])
             elif message is not None:
+                if isinstance(message, Interrupted):
+                    self._playing_until = self._clock()  # Twilio has stopped speaking
                 self._inbox.put_nowait((self._clock(), message))
 
     async def _work(self) -> None:
@@ -112,9 +117,12 @@ class Call:
             return Reply(SORRY)
 
     async def _send(self, reply: Reply) -> None:
-        if reply.must_hear:
-            self._heard_by = self._clock() + self._speaking(reply.must_hear)
         if reply.text:
+            # It starts only after whatever is still being spoken.
+            start = max(self._clock(), self._playing_until)
+            if reply.must_hear:
+                self._heard_by = start + self._speaking(reply.must_hear)
+            self._playing_until = start + self._speaking(reply.text)
             await self._websocket.send_text(text_message(reply.text))
 
     async def _finish(self, reply: Reply) -> None:
@@ -122,7 +130,7 @@ class Call:
         repeated = False
         while True:
             try:
-                async with asyncio.timeout(self._speaking(reply.text)):
+                async with asyncio.timeout(self._playing_until - self._clock()):
                     while True:
                         _, message = await self._inbox.get()
                         if isinstance(message, Interrupted) and not repeated:
@@ -191,7 +199,8 @@ def main() -> None:
     generate = gemini.gemini_generate(settings.gemini_api_key, settings.gemini_model)
     app = create_app(settings, gemini.GeminiInterpreter(generate))
     # Only this computer can connect; the tunnel forwards Twilio to it.
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # No access log: a webhook set to GET would put the caller's number in the address.
+    uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
 
 
 if __name__ == "__main__":

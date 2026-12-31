@@ -3,7 +3,7 @@ import logging
 import sqlite3
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,8 @@ from twilio.request_validator import RequestValidator
 
 from labline.config import ServerSettings
 from labline.interpreter import InterpreterError, Log, ReadingFields, Request, Simple
-from labline.main import create_app
+from labline.main import create_app, main
+from labline.relay import speaking_seconds
 
 TOKEN = "secret-token"
 WS = "wss://h.app/ws"
@@ -38,6 +39,8 @@ class Phone:
             raise RuntimeError("secret words")
         if transcript.endswith("done"):
             return Simple(intent="finish")
+        if transcript.endswith("fifty"):
+            return reading("50")
         if transcript.endswith("fifteen"):
             return reading("15")
         raise InterpreterError("unknown")
@@ -51,11 +54,11 @@ class Clock:
 
 
 class Server:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, speaking: Callable[[str], float] = lambda _: 0.3) -> None:
         self.db = path
         self.clock = Clock()
         settings = ServerSettings("key", "model", TOKEN, "h.app", str(path))
-        app = create_app(settings, Phone(), clock=self.clock, speaking=lambda _: 0.3)
+        app = create_app(settings, Phone(), clock=self.clock, speaking=speaking)
         self.client = TestClient(app)
 
     @contextmanager
@@ -207,3 +210,39 @@ def test_junk_and_crashes_do_not_end_the_call(
     assert "RuntimeError" in caplog.text
     for secret in ("secret", "fifteen", "Fifteen"):
         assert secret not in caplog.text
+
+
+def test_yes_while_an_earlier_reply_is_still_playing(tmp_path: Path) -> None:
+    server = Server(tmp_path / "test.db", speaking_seconds)
+    with server.client, server.call() as ws:
+        server.say(ws, "slow fifteen")
+        server.say(ws, "no fifty", after=0)
+        first = server.heard(ws)
+        assert server.heard(ws).startswith("Fifty")
+        # Long enough for the second read-back alone, but the first is still being spoken.
+        server.say(ws, "yes", after=speaking_seconds(first) - 0.2)
+        assert server.heard(ws).startswith("Fifty")
+        assert server.rows() == []
+
+
+def test_twilio_errors_are_logged_without_what_they_quote(
+    server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="labline")
+    with server.call() as ws:
+        description = 'Invalid message received: {"token": "Fifteen grams"}'
+        ws.send_json({"type": "error", "description": description})
+        server.say(ws, "fifteen")
+        server.heard(ws)
+    assert "Invalid message received" in caplog.text
+    assert "Fifteen" not in caplog.text
+
+
+def test_no_access_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    settings = ServerSettings("key", "model", TOKEN, "h.app", ":memory:")
+    monkeypatch.setattr("labline.main.load_server_settings", lambda: settings)
+    monkeypatch.setattr("labline.gemini.gemini_generate", lambda *_: None)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.update(kwargs))
+    main()
+    assert seen["access_log"] is False and seen["host"] == "127.0.0.1"
