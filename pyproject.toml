@@ -9,10 +9,18 @@ description = "The voice agent that won't write down a wrong number"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["google-genai>=3,<4", "pydantic>=2", "python-dotenv>=1"]
+dependencies = [
+  "fastapi",
+  "google-genai>=3,<4",
+  "pydantic>=2",
+  "python-dotenv>=1",
+  "python-multipart",
+  "twilio>=9,<10",
+  "uvicorn[standard]",
+]
 
 [project.optional-dependencies]
-dev = ["mypy", "pytest", "ruff"]
+dev = ["httpx", "mypy", "pytest", "ruff"]
 
 [tool.setuptools]
 packages = ["labline"]
@@ -36,3 +44,7 @@ files = ["labline", "tests", "simulate.py"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[[tool.mypy.overrides]]
+module = ["twilio.*"]
+ignore_missing_imports = true

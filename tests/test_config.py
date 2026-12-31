@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from labline.config import ConfigError, load_settings
+from labline.config import ConfigError, load_server_settings, load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -46,3 +46,27 @@ def test_missing_key(tmp_path: Path, text: str) -> None:
 
 def test_key_is_not_in_repr(tmp_path: Path) -> None:
     assert "abc123" not in repr(load_settings(env_file(tmp_path, "GEMINI_API_KEY=abc123\n")))
+
+
+SERVER = "GEMINI_API_KEY=g\nTWILIO_AUTH_TOKEN=secret-token\nPUBLIC_HOST=https://x.ngrok.app/\n"
+
+
+def test_server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("TWILIO_AUTH_TOKEN", "PUBLIC_HOST", "DATABASE_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    settings = load_server_settings(env_file(tmp_path, SERVER))
+    assert settings.public_host == "x.ngrok.app"
+    assert settings.twilio_auth_token == "secret-token"
+    assert settings.database_path == "labline.db"
+    assert "secret-token" not in repr(settings)
+
+
+@pytest.mark.parametrize("name", ["TWILIO_AUTH_TOKEN", "PUBLIC_HOST"])
+def test_missing_server_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.delenv("TWILIO_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("PUBLIC_HOST", raising=False)
+    text = "".join(line + "\n" for line in SERVER.splitlines() if not line.startswith(name))
+    with pytest.raises(ConfigError, match=name):
+        load_server_settings(env_file(tmp_path, text))
