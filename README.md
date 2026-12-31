@@ -1,6 +1,8 @@
 # Lab Line
 
-A phone agent for people whose hands are busy in a lab. Say a reading out loud. Lab Line reads it back, questions values that look wrong, and saves it only after you confirm.
+**The voice agent that won't write down a wrong number.**
+
+You're in a teaching lab with gloves on, and there is no lab software to log into. Phone Lab Line and say a reading out loud. It reads the value back, questions it if it looks wrong, and saves it only after you confirm. There is nothing to install or sign up for.
 
 The language model turns speech into a structured request. It never decides what gets saved: ordinary Python code checks the value, reads it back and waits for a yes.
 

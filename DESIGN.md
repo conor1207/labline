@@ -1,6 +1,10 @@
 # Lab Line: design
 
-Lab Line is a phone agent for people whose hands are busy in a lab. The caller says a reading out loud. The agent reads it back, questions values that look wrong, and saves it to a clean log on a web page.
+**Pitch: the voice agent that won't write down a wrong number.**
+
+Lab Line is a phone agent for a student in a teaching lab who has gloves on and no lab software to log into. The caller says a reading out loud. The agent reads it back, questions values that look wrong, and saves it to a clean log on a web page.
+
+**Why a phone call and not an app?** There is nothing to install, no account and no lab system to connect. Any phone on speaker works, and the caller's hands stay free after dialling.
 
 Built for the Twilio Voice AI Hackathon, Track 1 (The Voice AI Agent).
 Official deadline: 25 January 2027, 5pm Pacific (1am on 26 January, UK time). **Our deadline: 21 January.**
@@ -336,7 +340,7 @@ Choose the host in milestone 5, after checking current prices. It must support W
 - [ ] Working phone number, free of charge to judges beyond their normal call cost
 - [ ] No changes to the repository or video after the deadline
 
-**Video outline:** the problem (15 s), a normal reading (30 s), fifteen heard as fifty and caught (40 s), the live log (25 s), how the model is kept away from the saved data (40 s), close (10 s).
+**Video outline:** the problem, shown by a real person wearing gloves in a lab (15 s), a normal reading (30 s), fifteen heard as fifty and caught (40 s), the live log (25 s), how the model is kept away from the saved data (40 s), close (10 s).
 
 ## Decisions still open
 
