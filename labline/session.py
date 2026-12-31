@@ -4,6 +4,7 @@ A reading is saved in exactly one place, Session._save, and only take_turn
 reaches it, after our own code has recognised a yes in the caller's words.
 """
 
+import asyncio
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -44,8 +45,18 @@ _YES = re.compile(
 )
 # Harmless words after a yes. Not a yes on their own.
 _AFTER_YES = re.compile(r"(?:that[’']?s it|it is|please|thanks|thank you)\b" + _GAP, re.IGNORECASE)
-_LEADING_NO = re.compile(r"\W*(?:no|nope|wrong|not)\b", re.IGNORECASE)
 _NO = {"no", "nope", "wrong", "that's wrong", "no that's wrong", "that's not right"}
+# What may follow a yes and still end the call. Anything else is read back again.
+_DONE = {
+    "that's everything", "that is everything", "that's all", "that is all", "i'm done",
+    "i am done", "we're done", "done", "finished", "i'm finished", "nothing else",
+    "that's everything thank you", "that's everything thanks", "that's all thanks",
+}  # fmt: skip
+# Words that mean the caller may be changing their mind about what they just agreed to.
+_SECOND_THOUGHTS = re.compile(
+    r"\b(?:but|actually|wait|hang on|hold on|sorry|no|not|except|instead|meant|change)\b",
+    re.IGNORECASE,
+)
 
 
 def split_yes(transcript: str) -> tuple[bool, str]:
@@ -132,9 +143,18 @@ class Session:
         # True once the caller has said something is wrong with the pending readings.
         # A yes then repeats the read-back, because it could be answering the question.
         self._disputed = False
+        # True after any other turn while confirming. A yes then answers a read-back the
+        # caller may have argued with, so it is spoken again first.
+        self._reread = False
+        # One turn at a time: a slow model reply must not act on a later turn's reading.
+        self.lock = asyncio.Lock()
         self._last_sample: str | None = None
         self._last_quantity: str | None = None
         self._last_ready_text = GREETING
+
+    @property
+    def ended(self) -> bool:
+        return self.state is State.ENDED
 
     def greeting(self) -> str:
         return GREETING
@@ -163,7 +183,7 @@ class Session:
         return True
 
     def _plain_yes(self) -> Reply:
-        if self._disputed:
+        if self._disputed or self._reread:
             return self._ask()
         if not self._save():
             return Reply("I couldn't save that. Say yes to try again.")
@@ -173,17 +193,34 @@ class Session:
         self._disputed = True
         return Reply(WHICH_PART)
 
-    def _yes_and(self, request: Request, heard: str) -> Reply:
+    def _yes_and(self, request: Request, words: str, heard: str, unsettled: bool) -> Reply:
         """A yes followed by more words. Saves only if they can't be about the value."""
-        moves_on = (isinstance(request, Log) and all(r.sample for r in request.readings)) or (
-            request.intent == "finish"
-        )
-        if not moves_on or self._disputed:
-            return self._apply(request, heard)
+        if isinstance(request, Log):
+            moves_on = all(
+                reading.sample and all(_differs(reading, draft) for draft in self._pending)
+                for reading in request.readings
+            )
+        else:
+            moves_on = request.intent == "finish" and normalise(words) in _DONE
+        if unsettled or not moves_on or _SECOND_THOUGHTS.search(words):
+            return self._replace(request, heard)
         if not self._save():
             return Reply("I couldn't save that. Say yes to try again.")
         reply = self._apply(request, heard)
         return Reply(f"Saved. {reply.text}", reply.end)
+
+    def _replace(self, request: Request, heard: str) -> Reply:
+        """Applies the request without saving, and says so if a value was replaced."""
+        before = [draft.value for draft in self._pending]
+        unit = self._pending[0].unit
+        reply = self._apply(request, heard)
+        after = [draft.value for draft in self._pending]
+        old = before[0]
+        replaced = isinstance(request, Log) and len(before) == 1 and after != before
+        if replaced and unit and old is not None:
+            dropped = speech.say_value(old, unit)
+            return Reply(f"I haven't saved {dropped}. {reply.text}", reply.end)
+        return reply
 
     def _apply(self, request: Request, heard: str) -> Reply:
         if isinstance(request, Log):
@@ -265,7 +302,8 @@ class Session:
     def _model_confirm(self) -> Reply:
         """The model thinks the caller agreed. That is not enough to save."""
         if self.state is State.CONFIRMING and not self._disputed:
-            return Reply(f"Please say yes to save {'it' if len(self._pending) == 1 else 'them'}.")
+            them = "it" if len(self._pending) == 1 else "them"
+            return self._ask(f"Please say yes to save {them}.")
         return self._ask()
 
     def _reject(self) -> Reply:
@@ -319,7 +357,7 @@ class Session:
 
     def _clear(self) -> None:
         self._pending = []
-        self._disputed = False
+        self._disputed = self._reread = False
         self.state = State.READY
 
     def _open_draft(self) -> _Draft:
@@ -360,7 +398,7 @@ class Session:
 
     def _advance(self, prefix: str = "") -> Reply:
         """Asks for the first thing missing, or checks everything and asks for a yes."""
-        self._disputed = False
+        self._disputed = self._reread = False
         self.state = State.NEED_DETAIL
         for draft in self._pending:
             question = self._question(draft)
@@ -406,7 +444,7 @@ class Session:
             return self._ready(prefix or "There's nothing waiting.")
         if self.state is State.NEED_DETAIL:
             return self._advance(prefix)
-        self._disputed = False
+        self._disputed = self._reread = False
         words = " ".join(draft.read_back() for draft in self._pending)
         if len(self._pending) > 1:
             question = "Are those right?"
@@ -419,23 +457,30 @@ class Session:
 
 async def take_turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
     """One caller turn. A clear yes or no never reaches the model."""
+    async with session.lock:
+        return await _turn(session, interpreter, transcript)
+
+
+async def _turn(session: Session, interpreter: Interpreter, transcript: str) -> Reply:
     if session.state is State.ENDED:
         return Reply("", end=True)
 
-    said_yes, words = False, transcript
+    said_yes, words, unsettled = False, transcript, False
     if session.state is State.CONFIRMING:
         said_yes, words = split_yes(transcript)
         if said_yes and not words:
             return session._plain_yes()
         if is_plain_no(words):
             return session._plain_no()
-        if _LEADING_NO.match(words):
-            # Even if the rest is garbled, the value has been rejected.
-            session._disputed = True
+        # Set before the model is asked, so that a failure or an unclear reply still counts.
+        unsettled = session._disputed or session._reread
+        session._reread = True
     try:
         request = await interpreter.interpret(words)
     except InterpreterError:
         return Reply(SORRY)
+    if session.ended:  # the caller hung up while we were waiting
+        return Reply("", end=True)
     if said_yes:
-        return session._yes_and(request, transcript)
+        return session._yes_and(request, words, transcript, unsettled)
     return session._apply(request, transcript)

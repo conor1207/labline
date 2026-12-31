@@ -162,7 +162,7 @@ def test_nothing_saved_without_yes(
 
 def test_model_confirm_asks_for_a_yes(store: Store, session: Session) -> None:
     say(session, "x", MASS_15)
-    assert say(session, "I guess so", simple("confirm")).text == "Please say yes to save it."
+    assert say(session, "I guess so", simple("confirm")).text == f"Please say yes to save it. {A15}"
     say(session, "yes")
     assert saved(store, session) == ["A mass 15 g"]
 
@@ -190,7 +190,7 @@ def test_yes_then_new_reading(store: Store, session: Session) -> None:
 def test_yes_then_value_without_sample_is_a_correction(store: Store, session: Session) -> None:
     say(session, "x", MASS_15)
     reply = say(session, "Yes, fifty grams", log(fields("50", unit="g")))
-    assert reply.text.startswith("Fifty, five zero, grams.")
+    assert "Fifty, five zero, grams. Mass, sample A." in reply.text
     assert store.readings(session.run_id) == []
 
 
@@ -346,6 +346,7 @@ def test_failure_changes_nothing(store: Store, session: Session, request_: Reque
     assert say(session, "x", request_).text == SORRY
     say(session, "x", MASS_15)
     assert say(session, "x", request_).text == SORRY
+    assert say(session, "yes").text == A15  # heard again before it can be saved
     say(session, "yes")
     assert saved(store, session) == ["A mass 15 g"]
 
@@ -466,3 +467,74 @@ def test_yes_after_a_garbled_no_does_not_save(
     assert store.readings(session.run_id) == []
     say(session, "yes")
     assert saved(store, session) == ["A mass 15 g"]
+
+
+FIFTY_A = log(fields("50", "A", "mass", "g"))
+
+
+@pytest.mark.parametrize(
+    ("text", "request_"),
+    [
+        ("Yeah, sample A, mass, fifty grams", FIFTY_A),
+        ("Correct: sample A mass is fifty grams", FIFTY_A),
+        ("Yes, but it's fifty. That's everything", simple("finish")),
+        ("Yes, sample A, mass, fifteen grams", MASS_15),
+        ("Yes, wait, sample B, fifteen grams", log(fields("15", "B", "mass", "g"))),
+        ("Yes, hang on a second", simple("finish")),
+    ],
+)
+def test_yes_followed_by_more_about_the_value_does_not_save(
+    store: Store, session: Session, text: str, request_: Request
+) -> None:
+    say(session, "x", MASS_15)
+    say(session, text, request_)
+    assert store.readings(session.run_id) == []
+    assert session.state is not State.ENDED
+
+
+def test_replaced_reading_is_named(store: Store, session: Session) -> None:
+    say(session, "x", MASS_15)
+    reply = say(session, "Yes, sample A, mass, fifty grams", FIFTY_A)
+    assert reply.text.startswith("I haven't saved fifteen, one five, grams. Fifty, five zero")
+
+
+@pytest.mark.parametrize(
+    "text", ["Actually it's fifty", "That's not right, it's fifty", "Yes, wait, it's fifty"]
+)
+@pytest.mark.parametrize("request_", [None, simple("unclear"), simple("confirm")])
+def test_unparsed_objection_is_not_forgotten(
+    store: Store, session: Session, text: str, request_: Request | None
+) -> None:
+    say(session, "x", MASS_15)
+    reply = say(session, text, request_)
+    if A15 not in reply.text:
+        assert say(session, "yes").text == A15
+    assert store.readings(session.run_id) == []
+
+
+def test_turns_do_not_overlap(store: Store, session: Session) -> None:
+    class Slow(Scripted):
+        async def interpret(self, transcript: str) -> Request:
+            await asyncio.sleep(0.02)
+            return await super().interpret(transcript)
+
+    async def both() -> None:
+        await asyncio.gather(
+            take_turn(session, Slow(simple("finish")), "Yes. That's everything"),
+            take_turn(session, Scripted(correct(value="50")), "No, fifty"),
+        )
+
+    say(session, "x", MASS_15)
+    asyncio.run(both())
+    assert saved(store, session) == ["A mass 15 g"]
+
+
+def test_hang_up_during_a_turn_saves_nothing(store: Store, session: Session) -> None:
+    class HangsUp(Scripted):
+        async def interpret(self, transcript: str) -> Request:
+            session.hang_up()
+            return await super().interpret(transcript)
+
+    reply = asyncio.run(take_turn(session, HangsUp(MASS_15), "fifteen grams"))
+    assert reply.end
+    assert store.readings(session.run_id) == []
